@@ -1,0 +1,22 @@
+# ===== Maven : fichiers compilés =====
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# ===== IntelliJ IDEA =====
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# ===== Fichiers générés par Spring Initializr =====
+HELP.md
+
+# ===== Logs et bases locales =====
+*.log
+*.db
+
+# ===== Autres éditeurs / systèmes =====
+.vscode/
+.DS_Store
+Thumbs.db
