@@ -1,0 +1,54 @@
+### ① Créer un dépôt (201)
+POST http://localhost:8081/api/depots
+Content-Type: application/json
+
+{
+  "nom": "Dépôt Ain Sebaâ",
+  "ville": "Casablanca",
+  "capacite": 500
+}
+
+### ② Créer un 2e dépôt (201)
+POST http://localhost:8081/api/depots
+Content-Type: application/json
+
+{
+  "nom": "Dépôt Tanger Med",
+  "ville": "Tanger",
+  "capacite": 800
+}
+
+### ③ Lister tous les dépôts (200)
+GET http://localhost:8081/api/depots
+
+### ④ Filtrer par ville (200)
+GET http://localhost:8081/api/depots?ville=casablanca
+
+### ⑤ Lire un dépôt (200)
+GET http://localhost:8081/api/depots/1
+
+### ⑥ Modifier un dépôt (200)
+PUT http://localhost:8081/api/depots/1
+Content-Type: application/json
+
+{
+  "nom": "Dépôt Ain Sebaâ",
+  "ville": "Casablanca",
+  "capacite": 650
+}
+
+### ⑦ Données invalides (400)
+POST http://localhost:8081/api/depots
+Content-Type: application/json
+
+{
+  "nom": "",
+  "ville": "Rabat",
+  "capacite": -5
+}
+
+### ⑧ Id inexistant (404)
+GET http://localhost:8081/api/depots/99
+
+### ⑨ Supprimer un dépôt (204)
+DELETE http://localhost:8081/api/depots/2

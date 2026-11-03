@@ -1,0 +1,60 @@
+package com.quickship.reseau.exception;
+
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Intercepte les exceptions de tous les contrôleurs
+ * et les transforme en réponses JSON claires.
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    /** Ressource introuvable → 404 Not Found */
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleNotFound(ResourceNotFoundException ex,
+                                                        HttpServletRequest request) {
+        return build(HttpStatus.NOT_FOUND, ex.getMessage(), request, null);
+    }
+
+    /** Données invalides (@Valid) → 400 Bad Request avec le détail par champ */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex,
+                                                          HttpServletRequest request) {
+        Map<String, String> erreurs = new LinkedHashMap<>();
+        ex.getBindingResult().getFieldErrors()
+                .forEach(err -> erreurs.put(err.getField(), err.getDefaultMessage()));
+        return build(HttpStatus.BAD_REQUEST, "Données invalides", request, erreurs);
+    }
+
+    /** JSON mal formé (virgule manquante, mauvais type...) → 400 Bad Request */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ErrorResponse> handleUnreadable(HttpMessageNotReadableException ex,
+                                                          HttpServletRequest request) {
+        return build(HttpStatus.BAD_REQUEST, "Corps de la requête JSON invalide", request, null);
+    }
+
+    /** Construit la réponse d'erreur au format commun. */
+    private ResponseEntity<ErrorResponse> build(HttpStatus status, String message,
+                                                HttpServletRequest request,
+                                                Map<String, String> erreursValidation) {
+        ErrorResponse body = new ErrorResponse(
+                LocalDateTime.now(),
+                status.value(),
+                status.getReasonPhrase(),
+                message,
+                request.getRequestURI(),
+                erreursValidation
+        );
+        return ResponseEntity.status(status).body(body);
+    }
+}
