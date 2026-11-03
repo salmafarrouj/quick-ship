@@ -17,6 +17,7 @@
     <!-- Liste des microservices (un dossier = un module) -->
     <modules>
         <module>service-reseau</module>
+        <module>service-clients</module>
     </modules>
 
 </project>
