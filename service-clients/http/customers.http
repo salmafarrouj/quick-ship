@@ -1,0 +1,73 @@
+### ① Créer un compte (201) — encours 0, statut ACTIF par défaut
+POST http://localhost:8082/api/customers
+Content-Type: application/json
+
+{
+  "nom": "Atlas Textile",
+  "email": "Contact@AtlasTextile.ma",
+  "plafondCredit": 5000.00
+}
+
+### ② Créer un compte suspendu (201)
+POST http://localhost:8082/api/customers
+Content-Type: application/json
+
+{
+  "nom": "Souk Digital",
+  "email": "hello@soukdigital.ma",
+  "plafondCredit": 2000,
+  "statut": "SUSPENDU"
+}
+
+### ③ Lister tous les comptes (200)
+GET http://localhost:8082/api/customers
+
+### ④ Filtrer par statut (200)
+GET http://localhost:8082/api/customers?statut=ACTIF
+
+### ⑤ Modifier un compte (200) — encours non modifiable
+PUT http://localhost:8082/api/customers/1
+Content-Type: application/json
+
+{
+  "nom": "Atlas Textile SARL",
+  "email": "contact@atlastextile.ma",
+  "plafondCredit": 8000
+}
+
+### ⑥ Email déjà utilisé (409)
+POST http://localhost:8082/api/customers
+Content-Type: application/json
+
+{
+  "nom": "Doublon",
+  "email": "CONTACT@atlastextile.ma",
+  "plafondCredit": 100
+}
+
+### ⑦ Données invalides (400)
+POST http://localhost:8082/api/customers
+Content-Type: application/json
+
+{
+  "nom": "",
+  "email": "pas-un-email",
+  "plafondCredit": -10
+}
+
+### ⑧ Statut inconnu (400)
+POST http://localhost:8082/api/customers
+Content-Type: application/json
+
+{
+  "nom": "Test",
+  "email": "test@test.ma",
+  "plafondCredit": 100,
+  "statut": "BLOQUE"
+}
+
+### ⑨ Id inexistant (404)
+GET http://localhost:8082/api/customers/99
+
+### ⑩ Supprimer un compte (204)
+DELETE http://localhost:8082/api/customers/2
