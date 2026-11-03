@@ -1,0 +1,69 @@
+### ① Créer une tournée (201)
+POST http://localhost:8081/api/routes
+Content-Type: application/json
+
+{
+  "nom": "Casa-Tanger matin",
+  "villeDepart": "Casablanca",
+  "villeArrivee": "Tanger",
+  "dateDepart": "2026-11-20",
+  "dureeEstimee": 4,
+  "capaciteColis": 120
+}
+
+### ② Créer une 2e tournée (201)
+POST http://localhost:8081/api/routes
+Content-Type: application/json
+
+{
+  "nom": "Casa-Marrakech",
+  "villeDepart": "Casablanca",
+  "villeArrivee": "Marrakech",
+  "dateDepart": "2026-11-21",
+  "dureeEstimee": 3,
+  "capaciteColis": 80
+}
+
+### ③ Lister toutes les tournées (200)
+GET http://localhost:8081/api/routes
+
+### ④ Filtrer par villes (200)
+GET http://localhost:8081/api/routes?villeDepart=casablanca&villeArrivee=tanger
+
+### ⑤ Filtrer par date (200)
+GET http://localhost:8081/api/routes?dateDepart=2026-11-21
+
+### ⑥ Modifier une tournée (200)
+PUT http://localhost:8081/api/routes/1
+Content-Type: application/json
+
+{
+  "nom": "Casa-Tanger matin",
+  "villeDepart": "Casablanca",
+  "villeArrivee": "Tanger",
+  "dateDepart": "2026-11-20",
+  "dureeEstimee": 5,
+  "capaciteColis": 150
+}
+
+### ⑦ Règle métier : villes identiques + durée nulle (400)
+POST http://localhost:8081/api/routes
+Content-Type: application/json
+
+{
+  "nom": "Boucle",
+  "villeDepart": "Rabat",
+  "villeArrivee": "rabat",
+  "dateDepart": "2026-11-22",
+  "dureeEstimee": 0,
+  "capaciteColis": 50
+}
+
+### ⑧ Paramètre de date invalide (400)
+GET http://localhost:8081/api/routes?dateDepart=hier
+
+### ⑨ Id inexistant (404)
+GET http://localhost:8081/api/routes/99
+
+### ⑩ Supprimer une tournée (204)
+DELETE http://localhost:8081/api/routes/2
