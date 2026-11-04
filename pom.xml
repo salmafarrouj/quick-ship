@@ -17,6 +17,7 @@
     <!-- Liste des microservices (un dossier = un module) -->
     <modules>
         <module>eureka-server</module>
+        <module>gateway-service</module>
         <module>service-reseau</module>
         <module>service-clients</module>
     </modules>

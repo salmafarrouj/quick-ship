@@ -1,0 +1,28 @@
+### ① Lister les dépôts via la Gateway (200)
+GET http://localhost:8080/service-reseau/api/depots
+
+### ② Créer un dépôt via la Gateway (201)
+POST http://localhost:8080/service-reseau/api/depots
+Content-Type: application/json
+
+{
+  "nom": "Dépôt Ain Sebaâ",
+  "ville": "Casablanca",
+  "capacite": 500
+}
+
+### ③ Créer un compte expéditeur via la Gateway (201)
+POST http://localhost:8080/service-clients/api/customers
+Content-Type: application/json
+
+{
+  "nom": "Atlas Textile",
+  "email": "contact@atlastextile.ma",
+  "plafondCredit": 5000
+}
+
+### ④ Erreur métier transmise par la Gateway (404)
+GET http://localhost:8080/service-clients/api/customers/99
+
+### ⑤ Service inconnu : aucune route dans la Gateway (404)
+GET http://localhost:8080/service-inconnu/api/test

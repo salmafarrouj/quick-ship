@@ -24,6 +24,18 @@ EN_ATTENTE → EN_TRANSIT → LIVRE / RETOUR / PERDU
 | `service-expeditions` ⭐ | Expéditions et jalons de suivi (service principal) | `Shipment`, `TrackingEntry` |
 | `service-clients` | Comptes expéditeurs et réclamations | `Customer`, `Claim` |
 
+## État d'avancement
+
+| Jalon | Contenu | Tag | État |
+|---|---|---|---|
+| V1 | CRUD de `Depot`, `Route` (service-reseau) et `Customer` (service-clients) | `v1` | ✅ Terminé |
+| V2 | Serveur Eureka, API Gateway en routage dynamique, schéma d'architecture | `v2` | ✅ Terminé |
+| V3 | À venir | — | ⏳ |
+| V4 | service-expeditions, `Claim`, OpenFeign, réservation de capacité | — | ⏳ |
+| V5 | service-notification avec RabbitMQ | — | ⏳ |
+| V6 | Rate Limiting de la Gateway | — | ⏳ |
+| V7 | Réimplémentation événementielle avec Kafka | — | ⏳ |
+
 ## Diagramme de classes UML global
 
 Chaque bloc correspond à un service métier. Les flèches en pointillés (`---->`) matérialisent les dépendances entre services, sans préjuger du protocole de communication.
@@ -128,42 +140,70 @@ classDiagram
 | `Shipment` ⇢ `Route` | Vérifier la destination et réserver une unité de capacité sur la tournée datée |
 | `Claim` ⇢ `Shipment` | Vérifier le colis concerné par une réclamation |
 
-## Architecture
+## Architecture (V2)
 
-Les cinq applications du PFM : trois services métier, le serveur Eureka et l'API Gateway.
+Le client n'appelle que la **Gateway** sur le port 8080. Chaque service métier **s'inscrit au démarrage** auprès d'**Eureka** et lui envoie un battement de cœur toutes les 30 secondes. La Gateway lit le registre Eureka et crée **automatiquement** une route par service inscrit (routage dynamique).
 
 ```mermaid
 flowchart TB
-    client["Client<br/>(navigateur / Postman)"]
+    client["Client<br/>(navigateur / PowerShell / Postman)"]
 
-    gateway["API Gateway<br/><b>gateway-service</b><br/>port 8080"]
-    eureka["Serveur Eureka<br/><b>eureka-server</b><br/>port 8761"]
+    gateway["API Gateway<br/><b>gateway-service</b><br/>port 8080<br/>Spring Cloud Gateway (WebFlux, Netty)"]
+    eureka["Serveur Eureka<br/><b>eureka-server</b><br/>port 8761<br/>registre des services"]
 
-    reseau["<b>service-reseau</b><br/>port 8081<br/>Depot, Route"]
-    clients["<b>service-clients</b><br/>port 8082<br/>Customer, Claim"]
-    expeditions["<b>service-expeditions</b><br/>port 8083<br/>Shipment, TrackingEntry"]
+    reseau["<b>service-reseau</b><br/>port 8081<br/>Depot, Route<br/>H2 reseau-db"]
+    clients["<b>service-clients</b><br/>port 8082<br/>Customer (Claim en V4)<br/>H2 clients-db"]
+    expeditions["<b>service-expeditions</b><br/>port 8083<br/>Shipment, TrackingEntry<br/>(prévu en V4)"]
 
     client -->|"HTTP :8080"| gateway
-    gateway -->|"route"| reseau
-    gateway -->|"route"| clients
-    gateway -->|"route"| expeditions
-    gateway -.->|"découverte des services"| eureka
+    gateway -->|"/service-reseau/**"| reseau
+    gateway -->|"/service-clients/**"| clients
+    gateway -.->|"/service-expeditions/** (V4)"| expeditions
+    gateway -.->|"lecture du registre"| eureka
 
-    reseau -.->|"inscription"| eureka
-    clients -.->|"inscription"| eureka
-    expeditions -.->|"inscription"| eureka
+    reseau -.->|"inscription + heartbeat"| eureka
+    clients -.->|"inscription + heartbeat"| eureka
+    expeditions -.->|"inscription (V4)"| eureka
+
+    classDef prevu stroke-dasharray: 5 5,color:#888
+    class expeditions prevu
 ```
 
-| Application | Rôle | Port |
-|---|---|---|
-| `gateway-service` | API Gateway, point d'entrée unique | 8080 |
-| `eureka-server` | Registre des services (Eureka) | 8761 |
-| `service-reseau` | Dépôts et tournées | 8081 |
-| `service-clients` | Expéditeurs et réclamations | 8082 |
-| `service-expeditions` | Colis et suivi | 8083 |
+| Application | Rôle | Port | État |
+|---|---|---|---|
+| `gateway-service` | API Gateway, point d'entrée unique, routage dynamique | 8080 | ✅ |
+| `eureka-server` | Registre des services (Eureka) | 8761 | ✅ |
+| `service-reseau` | Dépôts et tournées | 8081 | ✅ |
+| `service-clients` | Expéditeurs (et réclamations en V4) | 8082 | ✅ |
+| `service-expeditions` | Colis et suivi | 8083 | V4 |
 
-Le client n'appelle que la Gateway sur le port 8080. Chaque service métier s'inscrit au démarrage auprès d'Eureka, que la Gateway consulte pour savoir où router chaque requête.
+### Routes de la Gateway
+
+Les routes ne sont pas écrites à la main : elles sont créées à partir des noms inscrits dans Eureka (`spring.application.name`). La Gateway retire le préfixe avant de transmettre la requête.
+
+| Requête reçue par la Gateway | Transmise à |
+|---|---|
+| `http://localhost:8080/service-reseau/api/depots` | `service-reseau` → `/api/depots` |
+| `http://localhost:8080/service-reseau/api/routes` | `service-reseau` → `/api/routes` |
+| `http://localhost:8080/service-clients/api/customers` | `service-clients` → `/api/customers` |
+
+## Lancer le projet
+
+Prérequis : JDK 17 ou plus récent. Maven est fourni par le wrapper (`mvnw`).
+
+```powershell
+# Compiler tous les modules
+.\mvnw clean compile
+```
+
+Démarrer les applications **dans cet ordre** (depuis IntelliJ ou avec `.\mvnw -pl <module> spring-boot:run`) :
+
+1. `eureka-server` → tableau de bord : http://localhost:8761
+2. `service-reseau` et `service-clients` → ils apparaissent dans Eureka
+3. `gateway-service` → point d'entrée : http://localhost:8080
+
+Les requêtes de test sont dans les fichiers `http/*.http` de chaque module.
 
 ## Technologies
 
-Java 17 · Spring Boot 3.5 · Spring Cloud 2025.0 (Eureka, Gateway) · Spring Data JPA · H2 · Maven
+Java 17 · Spring Boot 3.5.6 · Spring Cloud 2025.0.0 (Eureka, Gateway WebFlux) · Spring Data JPA · Hibernate · H2 · Bean Validation · Lombok · Maven
