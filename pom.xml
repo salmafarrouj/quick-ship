@@ -21,6 +21,7 @@
         <module>gateway-service</module>
         <module>service-reseau</module>
         <module>service-clients</module>
+        <module>service-expeditions</module>
     </modules>
 
 </project>
