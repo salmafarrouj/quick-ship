@@ -3,6 +3,7 @@ package com.quickship.reseau.service;
 import com.quickship.reseau.dto.RouteRequest;
 import com.quickship.reseau.dto.RouteResponse;
 import com.quickship.reseau.entity.Route;
+import com.quickship.reseau.exception.BusinessException;
 import com.quickship.reseau.exception.ResourceNotFoundException;
 import com.quickship.reseau.repository.RouteRepository;
 import lombok.RequiredArgsConstructor;
@@ -37,23 +38,66 @@ public class RouteService {
         return RouteResponse.fromEntity(getRouteOrThrow(id));
     }
 
-    /** Crée une nouvelle tournée. */
+    /** Crée une nouvelle tournée (0 place réservée). */
     public RouteResponse create(RouteRequest request) {
         Route route = new Route();
         applyRequest(route, request);
         return RouteResponse.fromEntity(routeRepository.save(route));
     }
 
-    /** Modifie une tournée existante. */
+    /** Modifie une tournée : la capacité ne peut pas descendre sous les places déjà réservées. */
     public RouteResponse update(Long id, RouteRequest request) {
         Route route = getRouteOrThrow(id);
+
+        if (request.capaciteColis() < route.getColisReserves()) {
+            throw new BusinessException("La capacité (" + request.capaciteColis()
+                    + ") ne peut pas être inférieure aux places déjà réservées (" + route.getColisReserves() + ")");
+        }
+
         applyRequest(route, request);
         return RouteResponse.fromEntity(routeRepository.save(route));
     }
 
-    /** Supprime une tournée. */
+    /** Supprime une tournée, seulement si aucun colis n'y est réservé. */
     public void delete(Long id) {
-        routeRepository.delete(getRouteOrThrow(id));
+        Route route = getRouteOrThrow(id);
+
+        if (route.getColisReserves() > 0) {
+            throw new BusinessException("Impossible de supprimer la tournée " + id + " : "
+                    + route.getColisReserves() + " colis y sont réservés");
+        }
+
+        routeRepository.delete(route);
+    }
+
+    /** V4 : réserve une place pour un colis (appelé par service-expeditions). */
+    public RouteResponse reserverPlace(Long id) {
+        Route route = getRouteOrThrow(id);
+
+        if (route.getDateDepart().isBefore(LocalDate.now())) {
+            throw new BusinessException("La tournée " + id + " est déjà partie (départ le "
+                    + route.getDateDepart() + ")");
+        }
+
+        int lignesModifiees = routeRepository.reserverPlace(id);
+        if (lignesModifiees == 0) {
+            throw new BusinessException("Plus aucune place disponible sur la tournée " + id
+                    + " (capacité : " + route.getCapaciteColis() + " colis)");
+        }
+
+        return RouteResponse.fromEntity(getRouteOrThrow(id));
+    }
+
+    /** V4 : libère une place (colis livré, retourné ou perdu). */
+    public RouteResponse libererPlace(Long id) {
+        getRouteOrThrow(id);
+
+        int lignesModifiees = routeRepository.libererPlace(id);
+        if (lignesModifiees == 0) {
+            throw new BusinessException("Aucune place réservée à libérer sur la tournée " + id);
+        }
+
+        return RouteResponse.fromEntity(getRouteOrThrow(id));
     }
 
     /** Copie les données du DTO dans l'entité (utilisé par create et update). */

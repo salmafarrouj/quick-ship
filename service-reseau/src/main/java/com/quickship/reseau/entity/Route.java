@@ -49,4 +49,13 @@ public class Route {
     /** Nombre maximal de colis transportables sur cette tournée. */
     @Column(name = "capacite_colis", nullable = false)
     private int capaciteColis;
+
+    /** V4 : nombre de places déjà réservées par des colis (0 à la création). */
+    @Column(name = "colis_reserves", nullable = false)
+    private int colisReserves;
+
+    /** Places encore disponibles sur la tournée. */
+    public int getPlacesDisponibles() {
+        return capaciteColis - colisReserves;
+    }
 }

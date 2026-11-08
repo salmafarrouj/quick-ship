@@ -2,6 +2,7 @@ package com.quickship.clients.controller;
 
 import com.quickship.clients.dto.CustomerRequest;
 import com.quickship.clients.dto.CustomerResponse;
+import com.quickship.clients.dto.MontantRequest;
 import com.quickship.clients.entity.StatutCustomer;
 import com.quickship.clients.service.CustomerService;
 import jakarta.validation.Valid;
@@ -68,5 +69,26 @@ public class CustomerController {
     public ResponseEntity<Void> delete(@PathVariable Long id) {
         customerService.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    /** V4 : POST /api/customers/{id}/verifications → 200 si le compte peut payer, 409 sinon */
+    @PostMapping("/{id}/verifications")
+    public CustomerResponse verifierCredit(@PathVariable Long id,
+                                           @Valid @RequestBody MontantRequest request) {
+        return customerService.verifierCredit(id, request.montant());
+    }
+
+    /** V4 : POST /api/customers/{id}/encours → ajoute le montant d'un transport livré */
+    @PostMapping("/{id}/encours")
+    public CustomerResponse augmenterEncours(@PathVariable Long id,
+                                             @Valid @RequestBody MontantRequest request) {
+        return customerService.augmenterEncours(id, request.montant());
+    }
+
+    /** V4 : POST /api/customers/{id}/reglements → enregistre un paiement du client */
+    @PostMapping("/{id}/reglements")
+    public CustomerResponse enregistrerReglement(@PathVariable Long id,
+                                                 @Valid @RequestBody MontantRequest request) {
+        return customerService.enregistrerReglement(id, request.montant());
     }
 }

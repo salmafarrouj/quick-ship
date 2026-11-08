@@ -73,4 +73,16 @@ public class RouteController {
         routeService.delete(id);
         return ResponseEntity.noContent().build();
     }
+
+    /** V4 : POST /api/routes/{id}/reservations → réserve une place (200 ou 409) */
+    @PostMapping("/{id}/reservations")
+    public RouteResponse reserverPlace(@PathVariable Long id) {
+        return routeService.reserverPlace(id);
+    }
+
+    /** V4 : DELETE /api/routes/{id}/reservations → libère une place (200 ou 409) */
+    @DeleteMapping("/{id}/reservations")
+    public RouteResponse libererPlace(@PathVariable Long id) {
+        return routeService.libererPlace(id);
+    }
 }

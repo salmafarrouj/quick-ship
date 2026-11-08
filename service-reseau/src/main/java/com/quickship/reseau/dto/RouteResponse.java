@@ -14,7 +14,9 @@ public record RouteResponse(
         String villeArrivee,
         LocalDate dateDepart,
         int dureeEstimee,
-        int capaciteColis
+        int capaciteColis,
+        int colisReserves,
+        int placesDisponibles
 ) {
 
     /** Convertit une entité Route en DTO de réponse. */
@@ -26,7 +28,9 @@ public record RouteResponse(
                 route.getVilleArrivee(),
                 route.getDateDepart(),
                 route.getDureeEstimee(),
-                route.getCapaciteColis()
+                route.getCapaciteColis(),
+                route.getColisReserves(),
+                route.getPlacesDisponibles()
         );
     }
 }

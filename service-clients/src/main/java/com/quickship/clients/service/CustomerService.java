@@ -97,6 +97,51 @@ public class CustomerService {
         customerRepository.delete(customer);
     }
 
+    /**
+     * V4 : vérifie qu'un compte peut accepter une nouvelle expédition d'un montant donné.
+     * Appelé par service-expeditions avant d'accepter un colis.
+     */
+    @Transactional(readOnly = true)
+    public CustomerResponse verifierCredit(Long id, BigDecimal montant) {
+        Customer customer = getCustomerOrThrow(id);
+
+        if (customer.getStatut() != StatutCustomer.ACTIF) {
+            throw new BusinessException("Le compte expéditeur " + id + " est "
+                    + customer.getStatut() + " : aucune nouvelle expédition n'est acceptée");
+        }
+
+        BigDecimal creditDisponible = customer.getPlafondCredit().subtract(customer.getEncours());
+        if (montant.compareTo(creditDisponible) > 0) {
+            throw new BusinessException("Crédit insuffisant pour le compte " + id
+                    + " : montant demandé " + montant + ", crédit disponible " + creditDisponible);
+        }
+
+        return CustomerResponse.fromEntity(customer);
+    }
+
+    /**
+     * V4 : augmente l'encours du montant d'un transport livré.
+     * Appelé par service-expeditions quand un colis passe au statut LIVRE.
+     */
+    public CustomerResponse augmenterEncours(Long id, BigDecimal montant) {
+        Customer customer = getCustomerOrThrow(id);
+        customer.setEncours(customer.getEncours().add(montant));
+        return CustomerResponse.fromEntity(customerRepository.save(customer));
+    }
+
+    /** V4 : enregistre un règlement du client, qui diminue son encours. */
+    public CustomerResponse enregistrerReglement(Long id, BigDecimal montant) {
+        Customer customer = getCustomerOrThrow(id);
+
+        if (montant.compareTo(customer.getEncours()) > 0) {
+            throw new BusinessException("Le règlement (" + montant
+                    + ") dépasse l'encours actuel (" + customer.getEncours() + ")");
+        }
+
+        customer.setEncours(customer.getEncours().subtract(montant));
+        return CustomerResponse.fromEntity(customerRepository.save(customer));
+    }
+
     private Customer getCustomerOrThrow(Long id) {
         return customerRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(
