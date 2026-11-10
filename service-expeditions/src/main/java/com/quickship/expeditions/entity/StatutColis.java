@@ -25,4 +25,13 @@ public enum StatutColis {
     public boolean estFinal() {
         return this == LIVRE || this == RETOUR || this == PERDU;
     }
+
+    /** Les seules transitions autorisées du cycle de vie. */
+    public boolean peutPasserA(StatutColis cible) {
+        return switch (this) {
+            case EN_ATTENTE -> cible == EN_TRANSIT;
+            case EN_TRANSIT -> cible == LIVRE || cible == RETOUR || cible == PERDU;
+            default -> false;   // LIVRE, RETOUR, PERDU : statuts finaux
+        };
+    }
 }
