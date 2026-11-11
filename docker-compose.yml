@@ -1,0 +1,22 @@
+# ============================================================
+# Quick-Ship - Infrastructure Docker
+# Démarrer :  docker compose up -d
+# Arrêter  :  docker compose down
+# ============================================================
+services:
+
+  rabbitmq:
+    image: rabbitmq:3.13-management      # RabbitMQ + interface web d'administration
+    container_name: quickship-rabbitmq
+    ports:
+      - "5672:5672"                      # port AMQP : utilisé par les microservices
+      - "15672:15672"                    # interface web : http://localhost:15672
+    environment:
+      RABBITMQ_DEFAULT_USER: quickship
+      RABBITMQ_DEFAULT_PASS: quickship
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq  # les messages survivent à un redémarrage du conteneur
+    restart: unless-stopped
+
+volumes:
+  rabbitmq-data:
