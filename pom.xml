@@ -1,27 +1,28 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <!-- Identité du projet global Quick-Ship -->
+    <!-- POM agrégateur : il ne contient pas de code, il regroupe les modules
+         pour pouvoir tous les compiler avec une seule commande (.\mvnw clean compile) -->
     <groupId>com.quickship</groupId>
     <artifactId>quick-ship</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-
-    <!-- "pom" : ce projet ne contient pas de code, il regroupe les microservices -->
     <packaging>pom</packaging>
-
     <name>quick-ship</name>
-    <description>Quick-Ship - Logistique de colis en microservices (PFM J2EE Avancée, EMSI)</description>
+    <description>Quick-Ship - plateforme de logistique de colis en microservices (PFM J2EE Avancée, EMSI)</description>
 
-    <!-- Liste des microservices (un dossier = un module) -->
     <modules>
+        <!-- Infrastructure -->
         <module>eureka-server</module>
         <module>config-server</module>
         <module>gateway-service</module>
+        <!-- Services métier -->
         <module>service-reseau</module>
         <module>service-clients</module>
         <module>service-expeditions</module>
+        <!-- V5 : notifications -->
+        <module>service-notification</module>
     </modules>
-
 </project>
