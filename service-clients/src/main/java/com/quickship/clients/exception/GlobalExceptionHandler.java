@@ -1,7 +1,10 @@
 package com.quickship.clients.exception;
 
+import feign.FeignException;
+import feign.RetryableException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -22,18 +25,52 @@ import java.util.Map;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    /** Ressource introuvable → 404 Not Found */
+    /** Ressource introuvable (ici ou dans un autre service) → 404 */
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ErrorResponse> handleNotFound(ResourceNotFoundException ex,
                                                         HttpServletRequest request) {
         return build(HttpStatus.NOT_FOUND, ex.getMessage(), request, null);
     }
 
-    /** Règle métier violée → 409 Conflict */
+    /** Règle métier violée (ici ou dans un autre service) → 409 */
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ErrorResponse> handleBusiness(BusinessException ex,
                                                         HttpServletRequest request) {
         return build(HttpStatus.CONFLICT, ex.getMessage(), request, null);
+    }
+
+    /** Contrainte de la base violée (doublon, donnée encore utilisée...) → 409 */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> handleIntegrity(DataIntegrityViolationException ex,
+                                                         HttpServletRequest request) {
+        log.warn("Contrainte d'intégrité violée : {}", ex.getMostSpecificCause().getMessage());
+        return build(HttpStatus.CONFLICT,
+                "Opération impossible : elle viole une contrainte des données (doublon ou donnée liée)",
+                request, null);
+    }
+
+    /** Service distant arrêté (plus aucune instance dans Eureka) → 503 */
+    @ExceptionHandler(ServiceIndisponibleException.class)
+    public ResponseEntity<ErrorResponse> handleIndisponible(ServiceIndisponibleException ex,
+                                                            HttpServletRequest request) {
+        return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, null);
+    }
+
+    /** Service distant injoignable (connexion refusée, délai dépassé) → 503 */
+    @ExceptionHandler(RetryableException.class)
+    public ResponseEntity<ErrorResponse> handleInjoignable(RetryableException ex,
+                                                           HttpServletRequest request) {
+        log.warn("Service distant injoignable : {}", ex.getMessage());
+        return build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Un service distant est injoignable, réessayez plus tard", request, null);
+    }
+
+    /** Autre erreur renvoyée par un service distant → 502 Bad Gateway */
+    @ExceptionHandler(FeignException.class)
+    public ResponseEntity<ErrorResponse> handleFeign(FeignException ex, HttpServletRequest request) {
+        log.error("Erreur d'un service distant", ex);
+        return build(HttpStatus.BAD_GATEWAY,
+                "Erreur inattendue d'un service distant (HTTP " + ex.status() + ")", request, null);
     }
 
     /** Données invalides (@Valid) → 400 Bad Request avec le détail par champ */

@@ -10,11 +10,13 @@ import com.quickship.expeditions.dto.ShipmentResponse;
 import com.quickship.expeditions.entity.Shipment;
 import com.quickship.expeditions.entity.StatutColis;
 import com.quickship.expeditions.entity.TrackingEntry;
+import com.quickship.expeditions.event.ColisIncidentEvent;
 import com.quickship.expeditions.exception.BusinessException;
 import com.quickship.expeditions.exception.ResourceNotFoundException;
 import com.quickship.expeditions.repository.ShipmentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,6 +34,7 @@ public class CycleDeVieService {
     private final ShipmentRepository shipmentRepository;
     private final CustomerClient customerClient;
     private final RouteClient routeClient;
+    private final ApplicationEventPublisher evenements;
 
     /** EN_ATTENTE → EN_TRANSIT : la tournée part avec le colis. */
     public ShipmentResponse depart(Long id) {
@@ -68,33 +71,39 @@ public class CycleDeVieService {
                 ? " — " + request.commentaire().trim() : "");
         ajouterJalon(colis, colis.getAdresseDestinataire(), commentaire);
 
-        // 1. Effet critique : le transport est dû. Si cet appel échoue, l'exception annule
-        //    toute la transaction locale : le colis reste EN_TRANSIT et on peut réessayer.
+        // 1. Effet critique : si cet appel échoue, toute la transaction locale est annulée.
         customerClient.augmenterEncours(colis.getCustomerId(), new MontantDto(colis.getMontantTransport()));
 
-        // 2. Libération de la place : une erreur ici est journalisée sans annuler la livraison,
-        //    pour ne jamais compter deux fois l'encours si le client réessaie.
+        // 2. Libération de la place, sans annuler la livraison en cas d'échec.
         libererPlaceSansEchec(colis.getRouteId());
 
         return enregistrer(colis);
     }
 
-    /** EN_TRANSIT → RETOUR : le colis revient à l'expéditeur. Place libérée. */
+    /** EN_TRANSIT → RETOUR : place libérée, réclamation ouverte automatiquement après le commit. */
     public ShipmentResponse retourner(Long id, MotifRequest request) {
         Shipment colis = getShipmentOrThrow(id);
         changerStatut(colis, StatutColis.RETOUR);
         ajouterJalon(colis, "Retour expéditeur", "Colis retourné : " + request.motif().trim());
         libererPlaceSansEchec(colis.getRouteId());
-        return enregistrer(colis);
+
+        ShipmentResponse reponse = enregistrer(colis);
+        evenements.publishEvent(new ColisIncidentEvent(
+                colis.getId(), colis.getNumeroSuivi(), StatutColis.RETOUR, request.motif().trim()));
+        return reponse;
     }
 
-    /** EN_TRANSIT → PERDU : le colis est déclaré perdu. Place libérée. */
+    /** EN_TRANSIT → PERDU : place libérée, réclamation ouverte automatiquement après le commit. */
     public ShipmentResponse declarerPerte(Long id, MotifRequest request) {
         Shipment colis = getShipmentOrThrow(id);
         changerStatut(colis, StatutColis.PERDU);
         ajouterJalon(colis, "Inconnue", "Colis déclaré perdu : " + request.motif().trim());
         libererPlaceSansEchec(colis.getRouteId());
-        return enregistrer(colis);
+
+        ShipmentResponse reponse = enregistrer(colis);
+        evenements.publishEvent(new ColisIncidentEvent(
+                colis.getId(), colis.getNumeroSuivi(), StatutColis.PERDU, request.motif().trim()));
+        return reponse;
     }
 
     // ------------------------------------------------------------------ utilitaires
