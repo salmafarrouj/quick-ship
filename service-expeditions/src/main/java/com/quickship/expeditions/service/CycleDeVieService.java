@@ -13,6 +13,8 @@ import com.quickship.expeditions.entity.TrackingEntry;
 import com.quickship.expeditions.event.ColisIncidentEvent;
 import com.quickship.expeditions.exception.BusinessException;
 import com.quickship.expeditions.exception.ResourceNotFoundException;
+import com.quickship.expeditions.messaging.EvenementColis;
+import com.quickship.expeditions.messaging.TypeEvenementColis;
 import com.quickship.expeditions.repository.ShipmentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +26,7 @@ import java.time.LocalDateTime;
 
 /**
  * Cycle de vie d'un colis : départ, jalons, livraison, retour, perte.
+ * V5 : chaque changement de statut est annoncé dans RabbitMQ (après le commit).
  */
 @Slf4j
 @Service
@@ -41,7 +44,12 @@ public class CycleDeVieService {
         Shipment colis = getShipmentOrThrow(id);
         changerStatut(colis, StatutColis.EN_TRANSIT);
         ajouterJalon(colis, "En route", "Départ de la tournée " + colis.getRouteId());
-        return enregistrer(colis);
+
+        ShipmentResponse reponse = enregistrer(colis);
+        // V5
+        evenements.publishEvent(EvenementColis.de(colis, TypeEvenementColis.DEPART,
+                "Départ de la tournée " + colis.getRouteId()));
+        return reponse;
     }
 
     /** Jalon intermédiaire pendant le transport (colis EN_TRANSIT uniquement). */
@@ -60,7 +68,8 @@ public class CycleDeVieService {
     /**
      * EN_TRANSIT → LIVRE, avec preuve de livraison.
      * Effets : encours du client augmenté du montant (service-clients),
-     *          place libérée sur la tournée (service-reseau).
+     *          place libérée sur la tournée (service-reseau),
+     *          V5 : événement colis.livre publié.
      */
     public ShipmentResponse livrer(Long id, LivraisonRequest request) {
         Shipment colis = getShipmentOrThrow(id);
@@ -77,7 +86,11 @@ public class CycleDeVieService {
         // 2. Libération de la place, sans annuler la livraison en cas d'échec.
         libererPlaceSansEchec(colis.getRouteId());
 
-        return enregistrer(colis);
+        ShipmentResponse reponse = enregistrer(colis);
+        // V5
+        evenements.publishEvent(EvenementColis.de(colis, TypeEvenementColis.LIVRE,
+                "Reçu par " + request.receptionnaire().trim()));
+        return reponse;
     }
 
     /** EN_TRANSIT → RETOUR : place libérée, réclamation ouverte automatiquement après le commit. */
@@ -90,6 +103,8 @@ public class CycleDeVieService {
         ShipmentResponse reponse = enregistrer(colis);
         evenements.publishEvent(new ColisIncidentEvent(
                 colis.getId(), colis.getNumeroSuivi(), StatutColis.RETOUR, request.motif().trim()));
+        // V5
+        evenements.publishEvent(EvenementColis.de(colis, TypeEvenementColis.RETOUR, request.motif().trim()));
         return reponse;
     }
 
@@ -103,6 +118,8 @@ public class CycleDeVieService {
         ShipmentResponse reponse = enregistrer(colis);
         evenements.publishEvent(new ColisIncidentEvent(
                 colis.getId(), colis.getNumeroSuivi(), StatutColis.PERDU, request.motif().trim()));
+        // V5
+        evenements.publishEvent(EvenementColis.de(colis, TypeEvenementColis.PERTE, request.motif().trim()));
         return reponse;
     }
 

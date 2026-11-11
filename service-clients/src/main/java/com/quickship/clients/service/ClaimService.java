@@ -9,9 +9,12 @@ import com.quickship.clients.entity.Customer;
 import com.quickship.clients.entity.StatutClaim;
 import com.quickship.clients.exception.BusinessException;
 import com.quickship.clients.exception.ResourceNotFoundException;
+import com.quickship.clients.messaging.EvenementReclamation;
+import com.quickship.clients.messaging.TypeEvenementReclamation;
 import com.quickship.clients.repository.ClaimRepository;
 import com.quickship.clients.repository.CustomerRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +25,7 @@ import java.util.Set;
 
 /**
  * Logique métier des réclamations.
+ * V5 : ouverture, acceptation et rejet sont annoncés dans RabbitMQ (après le commit).
  */
 @Service
 @RequiredArgsConstructor
@@ -34,6 +38,7 @@ public class ClaimService {
     private final ClaimRepository claimRepository;
     private final CustomerRepository customerRepository;
     private final ShipmentClient shipmentClient;
+    private final ApplicationEventPublisher evenements;   // V5
 
     /** Liste les réclamations, avec filtres optionnels. */
     @Transactional(readOnly = true)
@@ -54,6 +59,7 @@ public class ClaimService {
      * 2. le colis existe (service-expeditions) et il est RETOUR ou PERDU
      * 3. le compte expéditeur du colis existe ici
      * 4. montant = montant du transport du colis (calculé côté serveur)
+     * 5. V5 : événement reclamation.ouverte publié après le commit
      */
     public ClaimResponse create(ClaimRequest request) {
         // 1. Une seule réclamation par colis
@@ -83,31 +89,40 @@ public class ClaimService {
                 .dateOuverture(LocalDateTime.now())
                 .build();
 
+        Claim enregistree;
         try {
-            return ClaimResponse.fromEntity(claimRepository.saveAndFlush(claim));
+            enregistree = claimRepository.saveAndFlush(claim);
         } catch (DataIntegrityViolationException doublon) {
             // Deux demandes simultanées pour le même colis : la contrainte unique a bloqué la seconde
             throw new BusinessException("Une réclamation existe déjà pour le colis " + request.shipmentId());
         }
+
+        // 5. V5 : annonce de l'ouverture
+        evenements.publishEvent(EvenementReclamation.de(enregistree, TypeEvenementReclamation.OUVERTE));
+        return ClaimResponse.fromEntity(enregistree);
     }
 
     /** OUVERTE → ACCEPTEE */
     public ClaimResponse accepter(Long id) {
-        return decider(id, StatutClaim.ACCEPTEE);
+        return decider(id, StatutClaim.ACCEPTEE, TypeEvenementReclamation.ACCEPTEE);
     }
 
     /** OUVERTE → REJETEE */
     public ClaimResponse rejeter(Long id) {
-        return decider(id, StatutClaim.REJETEE);
+        return decider(id, StatutClaim.REJETEE, TypeEvenementReclamation.REJETEE);
     }
 
-    private ClaimResponse decider(Long id, StatutClaim decision) {
+    private ClaimResponse decider(Long id, StatutClaim decision, TypeEvenementReclamation typeEvenement) {
         Claim claim = getClaimOrThrow(id);
         if (claim.getStatut() != StatutClaim.OUVERTE) {
             throw new BusinessException("La réclamation " + id + " est déjà " + claim.getStatut());
         }
         claim.setStatut(decision);
-        return ClaimResponse.fromEntity(claimRepository.save(claim));
+        Claim enregistree = claimRepository.save(claim);
+
+        // V5 : annonce de la décision
+        evenements.publishEvent(EvenementReclamation.de(enregistree, typeEvenement));
+        return ClaimResponse.fromEntity(enregistree);
     }
 
     private Claim getClaimOrThrow(Long id) {

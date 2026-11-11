@@ -11,9 +11,12 @@ import com.quickship.expeditions.entity.StatutColis;
 import com.quickship.expeditions.entity.TrackingEntry;
 import com.quickship.expeditions.exception.BusinessException;
 import com.quickship.expeditions.exception.ResourceNotFoundException;
+import com.quickship.expeditions.messaging.EvenementColis;
+import com.quickship.expeditions.messaging.TypeEvenementColis;
 import com.quickship.expeditions.repository.ShipmentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,6 +40,7 @@ public class ShipmentService {
     private final CustomerClient customerClient;
     private final RouteClient routeClient;
     private final TarifCalculator tarifCalculator;
+    private final ApplicationEventPublisher evenements;   // V5
 
     /** Liste les colis, avec filtres optionnels par expéditeur et par statut. */
     @Transactional(readOnly = true)
@@ -77,6 +81,7 @@ public class ShipmentService {
      * 5. une place est réservée sur la tournée (service-reseau)
      * 6. le colis est enregistré EN_ATTENTE avec un premier jalon
      *    (si l'enregistrement échoue, la place réservée est libérée : compensation)
+     * 7. V5 : l'événement colis.cree est publié dans RabbitMQ après le commit
      */
     public ShipmentResponse create(ShipmentRequest request) {
         // 1. La tournée existe (404 transmis par l'ErrorDecoder sinon)
@@ -114,7 +119,13 @@ public class ShipmentService {
                             + route.dateDepart() + " — montant du transport : " + montant)
                     .build());
 
-            return ShipmentResponse.fromEntity(shipmentRepository.saveAndFlush(shipment));
+            Shipment enregistre = shipmentRepository.saveAndFlush(shipment);
+
+            // 7. V5 : annonce de la création (envoyée à RabbitMQ seulement après le commit)
+            evenements.publishEvent(EvenementColis.de(enregistre, TypeEvenementColis.CREE,
+                    "Tournée " + route.villeDepart() + " → " + route.villeArrivee() + " du " + route.dateDepart()));
+
+            return ShipmentResponse.fromEntity(enregistre);
 
         } catch (RuntimeException erreur) {
             log.error("Échec de l'enregistrement du colis : libération de la place sur la tournée {}",
