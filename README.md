@@ -5,7 +5,7 @@ Encadrant : **Dr. Salim KHALIL**
 
 **Groupe :** Salma Farrouj · Salma Souit · Hiba Tachfine · Douaa Elbaroudi
 
-Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clients avec leur crédit, l'expédition et le suivi des colis, les réclamations et la notification des clients par email. L'application est découpée en **microservices Spring Boot / Spring Cloud**.
+Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clients avec leur crédit, l'expédition et le suivi des colis, les réclamations et la notification des clients par email. L'application est découpée en **microservices Spring Boot / Spring Cloud**, résilients aux pannes.
 
 ---
 
@@ -16,9 +16,9 @@ Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clie
 - [x] **V3** – Configuration centralisée (**Config Server**)
 - [x] **V4** – Communication inter-services (**OpenFeign**) : création de colis avec règles métier transverses, cycle de vie, réclamations automatiques, consultation enrichie
 - [x] **V5** – Messagerie asynchrone (**RabbitMQ**) et service de notification par **email**
-- [ ] **V6** – Résilience (Circuit Breaker, Retry, Timeout) et idempotence
+- [x] **V6** – Résilience (**Resilience4j** : Circuit Breaker, Retry, Timeout, fallbacks) et **idempotence** des créations
 
-Chaque version validée est marquée par un **tag Git** (`v1` à `v5`).
+Chaque version validée est marquée par un **tag Git** (`v1` à `v6`).
 
 ---
 
@@ -28,7 +28,8 @@ Chaque version validée est marquée par un **tag Git** (`v1` à `v5`).
 |---|---|
 | Langage | Java 17 |
 | Framework | Spring Boot 3.5.6 |
-| Microservices | Spring Cloud 2025.0.0 (Eureka, Gateway, Config, OpenFeign) |
+| Microservices | Spring Cloud 2025.0.0 (Eureka, Gateway, Config, OpenFeign, Circuit Breaker) |
+| Résilience | Resilience4j (Circuit Breaker, TimeLimiter) + Retryer Feign |
 | Messagerie | RabbitMQ 3.13 (Spring AMQP), lancé avec **Docker Compose** |
 | Email | Spring Mail (SMTP Gmail) |
 | Persistance | Spring Data JPA / Hibernate, base **H2 en mémoire** (une base par service) |
@@ -55,8 +56,8 @@ flowchart TB
     GW --> EXP[service-expeditions<br/>8083]
     GW --> NOT[service-notification<br/>8084]
 
-    EXP -- Feign --> RES
-    EXP -- Feign --> CLI
+    EXP -- "Feign + Circuit Breaker" --> RES
+    EXP -- "Feign + Circuit Breaker" --> CLI
     CLI -- Feign --> EXP
     NOT -- Feign --> CLI
 
@@ -73,8 +74,6 @@ flowchart TB
 
 Tous les services s'inscrivent dans **Eureka** et lisent leur configuration dans le **Config Server**.
 
-### Les services et leurs ports
-
 | Service | Port | Rôle |
 |---|---|---|
 | `eureka-server` | 8761 | Annuaire des services (Service Discovery) |
@@ -82,11 +81,11 @@ Tous les services s'inscrivent dans **Eureka** et lisent leur configuration dans
 | `gateway-service` | 8080 | Point d'entrée unique, routage dynamique via Eureka |
 | `service-reseau` | 8081 | Dépôts et tournées, capacité des tournées |
 | `service-clients` | 8082 | Comptes clients, crédit / encours, réclamations |
-| `service-expeditions` | 8083 | Colis, tarification, cycle de vie, suivi |
+| `service-expeditions` | 8083 | Colis, tarification, cycle de vie, suivi, résilience |
 | `service-notification` | 8084 | Consommation des événements, historique et envoi des emails |
 | RabbitMQ (Docker) | 5672 / 15672 | Courtier de messages / console web |
 
-Chaque service a **sa propre base de données** (principe *database per service*). Les services ne partagent jamais de table : ils communiquent par API REST (synchrone) ou par messages (asynchrone).
+Chaque service a **sa propre base de données** (*database per service*). Les services communiquent par API REST (synchrone) ou par messages (asynchrone).
 
 ---
 
@@ -146,6 +145,7 @@ classDiagram
             double poids
             BigDecimal montantTransport
             StatutColis statut
+            String cleIdempotence
         }
         class TrackingEntry {
             Long id
@@ -208,8 +208,8 @@ classDiagram
     Notification --> StatutEnvoi
 ```
 
-- **Traits pleins** : relations JPA dans un même service (même base).
-- **Pointillés** : références **entre services**, sous forme d'identifiant. On n'utilise pas de clé étrangère : la donnée est récupérée par **OpenFeign**.
+- **Traits pleins** : relations JPA dans un même service.
+- **Pointillés** : références **entre services** par identifiant, récupérées par **OpenFeign**.
 
 ---
 
@@ -224,14 +224,9 @@ classDiagram
 | clients | GET / POST | `/api/customers` | Lister / créer un client |
 | clients | GET / PUT / DELETE | `/api/customers/{id}` | Lire / modifier / supprimer |
 
-Règles principales :
-- ville de départ différente de la ville d'arrivée ;
-- capacité strictement positive ;
-- email client unique, normalisé en minuscules.
-
 ### Gestion des erreurs
 
-Toutes les erreurs passent par un `@RestControllerAdvice`, qui renvoie toujours le même format :
+Toutes les erreurs passent par un `@RestControllerAdvice` au format commun :
 
 ```json
 { "timestamp": "2026-11-11T15:30:00", "status": 409, "error": "Conflict",
@@ -241,10 +236,10 @@ Toutes les erreurs passent par un `@RestControllerAdvice`, qui renvoie toujours 
 | Code | Cas |
 |---|---|
 | 400 | Données invalides (Bean Validation) |
-| 404 | Ressource introuvable |
-| 409 | Règle métier violée ou doublon |
+| 404 | Ressource introuvable (ici ou dans un autre service) |
+| 409 | Règle métier violée, doublon, clé d'idempotence réutilisée |
 | 502 | Erreur inattendue d'un service distant |
-| 503 | Service distant indisponible |
+| 503 | Service distant indisponible, délai dépassé ou **circuit ouvert** |
 | 500 | Erreur interne |
 
 ---
@@ -252,24 +247,20 @@ Toutes les erreurs passent par un `@RestControllerAdvice`, qui renvoie toujours 
 ## V2 – Eureka et API Gateway
 
 - **Eureka** (`http://localhost:8761`) : chaque microservice s'y enregistre sous son nom.
-- **API Gateway** (`http://localhost:8080`) : point d'entrée unique. Le *discovery locator* crée une route par service : `http://localhost:8080/{nom-du-service}/api/...`
+- **API Gateway** (`http://localhost:8080`) : point d'entrée unique, une route par service : `http://localhost:8080/{nom-du-service}/api/...`
 
 ---
 
 ## V3 – Configuration centralisée (Config Server)
 
-Le **Config Server** (`http://localhost:8888`, mode `native`) sert les fichiers de `config-repo/` :
-
-| Fichier | Contenu |
+| Fichier de `config-repo/` | Contenu |
 |---|---|
-| `application.properties` | Commun : Eureka, JPA, H2, **connexion RabbitMQ**, nom de l'exchange |
+| `application.properties` | Commun : Eureka, JPA, H2, connexion RabbitMQ, nom de l'exchange |
 | `service-reseau.properties` | Port 8081, base `reseau-db` |
 | `service-clients.properties` | Port 8082, base `clients-db`, timeouts Feign |
-| `service-expeditions.properties` | Port 8083, base `expeditions-db`, tarifs, timeouts Feign |
-| `service-notification.properties` | Port 8084, base `notifications-db`, retry RabbitMQ, SMTP |
+| `service-expeditions.properties` | Port 8083, base, tarifs, timeouts Feign, **circuit breaker + retry** |
+| `service-notification.properties` | Port 8084, base, retry RabbitMQ, SMTP |
 | `gateway-service.properties` | Port 8080, discovery locator |
-
-Chaque service ne garde en local que `spring.application.name` et `spring.config.import=configserver:http://localhost:8888`.
 
 ---
 
@@ -306,24 +297,17 @@ stateDiagram-v2
 | Méthode | URL | Rôle |
 |---|---|---|
 | POST / DELETE | `/service-reseau/api/routes/{id}/reservations` | Réserver / libérer une place |
-| POST | `/service-clients/api/customers/{id}/verifications` | Vérifier statut + crédit |
-| POST | `/service-clients/api/customers/{id}/encours` | Augmenter l'encours |
-| POST | `/service-clients/api/customers/{id}/reglements` | Enregistrer un règlement |
+| POST | `/service-clients/api/customers/{id}/verifications` · `/encours` · `/reglements` | Crédit client |
 | GET / POST | `/service-expeditions/api/shipments` | Lister / créer un colis |
-| GET | `/service-expeditions/api/shipments/{id}` | Un colis + ses jalons |
-| GET | `/service-expeditions/api/shipments/suivi/{numeroSuivi}` | Suivi par numéro |
+| GET | `/service-expeditions/api/shipments/{id}` · `/suivi/{numeroSuivi}` | Consulter / suivre |
 | POST | `/service-expeditions/api/shipments/{id}/depart` · `/jalons` · `/livraison` · `/retour` · `/perte` | Cycle de vie |
-| GET | `/service-expeditions/api/shipments/{id}/details` | **Consultation enrichie** (DTO composé) |
+| GET | `/service-expeditions/api/shipments/{id}/details` | **Consultation enrichie** (DTO composé, dégradation gracieuse) |
 | GET / POST | `/service-clients/api/claims` | Lister / ouvrir une réclamation |
 | POST | `/service-clients/api/claims/{id}/acceptation` · `/rejet` | Décider |
-
-La **consultation enrichie** assemble le colis, l'expéditeur, la tournée et les réclamations. Si un service est arrêté, la partie manquante vaut `null` et le champ `avertissements` l'explique (**dégradation gracieuse**).
 
 ---
 
 ## V5 – Messagerie asynchrone (RabbitMQ) et notifications par email
-
-### Principe
 
 ```mermaid
 flowchart LR
@@ -338,34 +322,70 @@ flowchart LR
     NOT -- SMTP --> MAIL[(Gmail)]
 ```
 
-- **Producteurs** : service-expeditions et service-clients publient leurs événements **après le commit** (`@TransactionalEventListener(AFTER_COMMIT)`). Si RabbitMQ est arrêté, le métier n'est pas bloqué.
-- **Exchange `topic`** : le producteur envoie avec une *routing key* (`colis.livre`…). Le **consommateur** déclare ses files et ses abonnements (`colis.*`, `reclamation.*`).
-- **Messages JSON** autonomes : ils contiennent tout le nécessaire (numéro de suivi, client, statut, motif).
-- **Fiabilité** : files **durables**. Si service-notification est arrêté, les messages attendent et sont traités au redémarrage. En cas d'erreur, Spring réessaie **3 fois** (2 s, puis 4 s), puis range le message dans la **Dead Letter Queue** `notification.dlq`.
-- **Email** : chaque notification est enregistrée (historique), puis envoyée par SMTP. Statut : `ENVOYEE`, `ECHEC` (avec la raison) ou `NON_ENVOYEE` (envoi désactivé).
-
-### Endpoints ajoutés en V5
+- Publication **après le commit** (`@TransactionalEventListener(AFTER_COMMIT)`). RabbitMQ arrêté ne bloque pas le métier.
+- Files **durables**, retry ×3 (2 s, puis 4 s), puis **Dead Letter Queue**.
+- Notifications enregistrées puis envoyées par SMTP : `ENVOYEE`, `ECHEC` (avec la raison) ou `NON_ENVOYEE`.
+- **Aucun secret dans Git** : `spring.mail.password=${MAIL_PASSWORD:}`, valeurs données par variables d'environnement au lancement de service-notification (`MAIL_ACTIF`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_REDIRECTION`).
 
 | Méthode | URL | Rôle |
 |---|---|---|
-| GET | `/service-notification/api/notifications` | Historique (filtre `customerId`), les plus récentes d'abord |
+| GET | `/service-notification/api/notifications` | Historique (filtre `customerId`) |
 | GET | `/service-notification/api/notifications/{id}` | Une notification |
 
-### Configuration de l'email (aucun secret dans Git)
+Console RabbitMQ : `http://localhost:15672` (quickship / quickship).
 
-Le mot de passe n'est **jamais** dans le code ni dans `config-repo` : `spring.mail.password=${MAIL_PASSWORD:}`. Les valeurs sont données au lancement de service-notification par **variables d'environnement** (dans IntelliJ : *Edit Configurations*, puis *Environment variables*) :
+---
 
+## V6 – Résilience (Resilience4j) et idempotence
+
+### Résilience des appels Feign de service-expeditions
+
+Les appels vers **service-reseau** (`RouteClient`) et **service-clients** (`CustomerClient`) sont protégés :
+
+| Mécanisme | Réglage | Effet |
+|---|---|---|
+| **Timeout** (TimeLimiter) | 4 s | Un appel trop long est abandonné |
+| **Retry** (Retryer Feign) | 3 tentatives (500 ms, puis 1 s), **GET uniquement** | Réessaie les erreurs passagères ; une écriture n'est jamais rejouée |
+| **Circuit Breaker** | OPEN si ≥ 50 % d'échecs sur les 6 derniers appels (minimum 3), pendant 15 s, puis 2 appels d'essai | Coupe les appels vers un service en panne : réponse **immédiate** |
+| **Fallback** (`FallbackFactory`) | Réponse de repli | 503 avec un message clair (« circuit ouvert », « délai dépassé ») |
+
+```mermaid
+stateDiagram-v2
+    [*] --> CLOSED
+    CLOSED --> OPEN : >= 50 % d'échecs
+    OPEN --> HALF_OPEN : après 15 s
+    HALF_OPEN --> CLOSED : 2 appels d'essai réussis
+    HALF_OPEN --> OPEN : échec
 ```
-MAIL_ACTIF=true;MAIL_HOST=smtp.gmail.com;MAIL_PORT=587;MAIL_AUTH=true;MAIL_STARTTLS=true;
-MAIL_USERNAME=<adresse gmail>;MAIL_PASSWORD=<mot de passe d'application Gmail>;
-MAIL_FROM=<adresse gmail>;MAIL_REDIRECTION=<adresse de test>
+
+- Chaque méthode Feign a son propre circuit (ex. `RouteClientfindByIdLong`).
+- Les **erreurs métier** (404, 409) **ne comptent pas** comme des pannes : le service a bien répondu.
+- Les changements d'état sont journalisés (`Circuit breaker … : CLOSED_TO_OPEN`).
+- Démonstration mesurée : service-reseau arrêté, environ **4 000 ms** par appel (timeout), puis le circuit passe **OPEN** et les réponses arrivent en environ **30 ms**. La création de colis répond **503 en 38 ms**. Au redémarrage : **HALF_OPEN**, puis **CLOSED**.
+
+| Méthode | URL | Rôle |
+|---|---|---|
+| GET | `/service-expeditions/api/resilience/circuits` | État et compteurs de chaque circuit |
+
+### Idempotence de la création de colis
+
+Le client envoie un identifiant unique dans l'en-tête **`Idempotency-Key`** et le garde s'il renvoie la requête.
+
+| Situation | Réponse |
+|---|---|
+| Nouvelle clé | **201** : colis créé, clé enregistrée (colonne **unique**) |
+| Même clé, même demande | **200** + `Idempotent-Replay: true` : même colis renvoyé, **aucune** nouvelle réservation |
+| Même clé, autre demande | **409** |
+| Requêtes simultanées avec la même clé | La contrainte unique bloque la seconde (**409**), et sa place est libérée (compensation) |
+| Pas de clé | **201** : comportement inchangé |
+
+```powershell
+curl.exe -X POST http://localhost:8080/service-expeditions/api/shipments `
+  -H "Content-Type: application/json" -H "Idempotency-Key: 3f6c1a2e-…" `
+  -d '{"customerId":1,"destinataireNom":"Samira","adresseDestinataire":"Avenue Mohammed V, Tanger","poids":2,"routeId":1}'
 ```
 
-`MAIL_REDIRECTION` (mode démonstration) envoie tous les emails vers une adresse de test, en indiquant le vrai destinataire en tête du message. Les clients de test ont en effet de fausses adresses.
-
-### Console RabbitMQ
-
-`http://localhost:15672` (quickship / quickship) : exchange `quickship.events`, files `notification.colis`, `notification.reclamations` et `notification.dlq`.
+**Limite connue :** si la *réservation* vers service-reseau dépasse le délai alors qu'elle a réussi côté serveur, la place peut rester réservée. C'est pour ça que cette écriture n'est **jamais rejouée** automatiquement. L'étape suivante serait une clé d'idempotence sur `POST /reservations`.
 
 ---
 
@@ -387,7 +407,7 @@ Démarrer **dans cet ordre** :
 3. `service-reseau`, `service-clients`, `service-expeditions`, `service-notification` (avec les variables email)
 4. `gateway-service` (8080)
 
-Vérifier sur **http://localhost:8761** que les **6 services** sont **UP**, puis attendre environ 30 secondes, le temps que la Gateway rafraîchisse sa liste.
+Vérifier sur **http://localhost:8761** que les **6 services** sont **UP**, puis attendre environ **30 à 60 secondes** : la Gateway rafraîchit sa liste depuis Eureka. Après chaque `clean compile`, relancer les services modifiés.
 
 ### Consoles H2
 
@@ -404,18 +424,17 @@ Utilisateur `sa`, mot de passe vide.
 
 ## 🧪 Tests automatisés (PowerShell)
 
-À lancer sur des bases **vides** : redémarrer reseau, clients, expeditions (et notification), puis :
-
 | Script | Vérifie | Résultat |
 |---|---|---|
-| `.\tests\scenario-v4.ps1` | Prépare les données et joue tout le cycle de vie | toutes les requêtes en 200 / 201 |
+| `.\tests\scenario-v4.ps1` | Prépare les données et joue tout le cycle de vie (bases vides) | requêtes en 200 / 201 |
 | `.\tests\etape6.ps1` | Réclamations (V4) | 14 OK |
 | `.\tests\etape7.ps1` | Consultation enrichie (V4) | 11 OK |
-| `.\tests\v5-etape3.ps1` | Les 13 événements publiés dans RabbitMQ | 13 / 13 |
+| `.\tests\v5-etape3.ps1` | 13 événements publiés dans RabbitMQ | 13 / 13 |
 | `.\tests\v5-etape4.ps1` | Consommation, files, DLQ, historique | 11 OK |
 | `.\tests\v5-etape5.ps1` | Envoi réel des 13 emails | 4 OK |
-
-Fichiers `.http` (IntelliJ) : `service-reseau/http/`, `service-clients/http/`, `gateway-service/http/`.
+| `.\tests\v6-etape1.ps1` | Non-régression avec Resilience4j, erreurs métier ignorées par les circuits | 8 OK |
+| `.\tests\v6-etape2.ps1` | Démo interactive du Circuit Breaker (CLOSED, OPEN, HALF_OPEN, CLOSED) | 6 OK |
+| `.\tests\v6-etape3.ps1` | Idempotence de la création de colis | 8 OK |
 
 ---
 
@@ -431,7 +450,7 @@ quick-ship/
 ├── gateway-service/
 ├── service-reseau/              # Depot, Route
 ├── service-clients/             # Customer, Claim (+ publication d'événements)
-├── service-expeditions/         # Shipment, TrackingEntry (+ publication d'événements)
+├── service-expeditions/         # Shipment, TrackingEntry (+ événements, résilience, idempotence)
 ├── service-notification/        # Notification (consommateur RabbitMQ + email)
 └── tests/                       # Scripts PowerShell
 ```
