@@ -5,7 +5,7 @@ Encadrant : **Dr. Salim KHALIL**
 
 **Groupe :** Salma Farrouj · Salma Souit · Hiba Tachfine · Douaa Elbaroudi
 
-Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clients avec leur crédit, l'expédition et le suivi des colis, ainsi que les réclamations. L'application est découpée en **microservices Spring Boot / Spring Cloud**.
+Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clients avec leur crédit, l'expédition et le suivi des colis, les réclamations et la notification des clients par email. L'application est découpée en **microservices Spring Boot / Spring Cloud**.
 
 ---
 
@@ -15,11 +15,10 @@ Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clie
 - [x] **V2** – Service Discovery (**Eureka**) et **API Gateway**
 - [x] **V3** – Configuration centralisée (**Config Server**)
 - [x] **V4** – Communication inter-services (**OpenFeign**) : création de colis avec règles métier transverses, cycle de vie, réclamations automatiques, consultation enrichie
-- [ ] **V5** – Messagerie asynchrone (RabbitMQ) et service de notification par email
+- [x] **V5** – Messagerie asynchrone (**RabbitMQ**) et service de notification par **email**
 - [ ] **V6** – Résilience (Circuit Breaker, Retry, Timeout) et idempotence
-- [ ] **V7** – Variante Kafka (branche `v7-kafka`)
 
-Chaque version validée est marquée par un **tag Git** (`v1`, `v2`, `v3`, `v4`).
+Chaque version validée est marquée par un **tag Git** (`v1` à `v5`).
 
 ---
 
@@ -30,9 +29,11 @@ Chaque version validée est marquée par un **tag Git** (`v1`, `v2`, `v3`, `v4`)
 | Langage | Java 17 |
 | Framework | Spring Boot 3.5.6 |
 | Microservices | Spring Cloud 2025.0.0 (Eureka, Gateway, Config, OpenFeign) |
+| Messagerie | RabbitMQ 3.13 (Spring AMQP), lancé avec **Docker Compose** |
+| Email | Spring Mail (SMTP Gmail) |
 | Persistance | Spring Data JPA / Hibernate, base **H2 en mémoire** (une base par service) |
 | Validation | Bean Validation (`@NotBlank`, `@Positive`, `@AssertTrue`…) |
-| Outils | Maven multi-modules (`mvnw`), Lombok, IntelliJ IDEA, Git / GitHub |
+| Outils | Maven multi-modules (`mvnw`), Lombok, Docker, IntelliJ IDEA, Git / GitHub |
 
 ---
 
@@ -52,25 +53,25 @@ flowchart TB
     GW --> RES[service-reseau<br/>8081]
     GW --> CLI[service-clients<br/>8082]
     GW --> EXP[service-expeditions<br/>8083]
+    GW --> NOT[service-notification<br/>8084]
 
     EXP -- Feign --> RES
     EXP -- Feign --> CLI
     CLI -- Feign --> EXP
+    NOT -- Feign --> CLI
+
+    EXP -- événements colis --> MQ[[RabbitMQ<br/>5672 / 15672]]
+    CLI -- événements réclamations --> MQ
+    MQ -- files --> NOT
+    NOT -- SMTP --> MAIL[(Gmail)]
 
     RES --- DB1[(H2 reseau-db)]
     CLI --- DB2[(H2 clients-db)]
     EXP --- DB3[(H2 expeditions-db)]
-
-    RES -. s'enregistre .-> EU
-    CLI -. s'enregistre .-> EU
-    EXP -. s'enregistre .-> EU
-    GW -. découvre .-> EU
-
-    RES -. lit sa config .-> CS
-    CLI -. lit sa config .-> CS
-    EXP -. lit sa config .-> CS
-    GW -. lit sa config .-> CS
+    NOT --- DB4[(H2 notifications-db)]
 ```
+
+Tous les services s'inscrivent dans **Eureka** et lisent leur configuration dans le **Config Server**.
 
 ### Les services et leurs ports
 
@@ -82,8 +83,10 @@ flowchart TB
 | `service-reseau` | 8081 | Dépôts et tournées, capacité des tournées |
 | `service-clients` | 8082 | Comptes clients, crédit / encours, réclamations |
 | `service-expeditions` | 8083 | Colis, tarification, cycle de vie, suivi |
+| `service-notification` | 8084 | Consommation des événements, historique et envoi des emails |
+| RabbitMQ (Docker) | 5672 / 15672 | Courtier de messages / console web |
 
-Chaque service a **sa propre base de données** (principe *database per service*). Les services ne partagent jamais de table : ils communiquent uniquement par API REST.
+Chaque service a **sa propre base de données** (principe *database per service*). Les services ne partagent jamais de table : ils communiquent par API REST (synchrone) ou par messages (asynchrone).
 
 ---
 
@@ -152,6 +155,21 @@ classDiagram
         }
     }
 
+    namespace service_notification {
+        class Notification {
+            Long id
+            String typeEvenement
+            String reference
+            Long customerId
+            String destinataireEmail
+            String sujet
+            String message
+            StatutEnvoi statutEnvoi
+            LocalDateTime dateCreation
+            LocalDateTime dateEnvoi
+        }
+    }
+
     class StatutCustomer {
         <<enumeration>>
         ACTIF
@@ -171,25 +189,31 @@ classDiagram
         RETOUR
         PERDU
     }
+    class StatutEnvoi {
+        <<enumeration>>
+        NON_ENVOYEE
+        ENVOYEE
+        ECHEC
+    }
 
     Customer "1" --> "*" Claim : réclamations
     Shipment "1" *-- "*" TrackingEntry : jalons
     Shipment ..> Customer : customerId (Feign)
     Shipment ..> Route : routeId (Feign)
     Claim ..> Shipment : shipmentId (Feign)
+    Notification ..> Customer : customerId (Feign)
     Customer --> StatutCustomer
     Claim --> StatutClaim
     Shipment --> StatutColis
+    Notification --> StatutEnvoi
 ```
 
 - **Traits pleins** : relations JPA dans un même service (même base).
-- **Pointillés** : références **entre services**, sous forme d'identifiant (`customerId`, `routeId`, `shipmentId`). On n'utilise pas de clé étrangère : la donnée est récupérée par appel **OpenFeign**.
+- **Pointillés** : références **entre services**, sous forme d'identifiant. On n'utilise pas de clé étrangère : la donnée est récupérée par **OpenFeign**.
 
 ---
 
 ## V1 – CRUD des microservices métier
-
-### Endpoints (accès direct ou via la Gateway)
 
 | Service | Méthode | URL | Rôle |
 |---|---|---|---|
@@ -200,33 +224,25 @@ classDiagram
 | clients | GET / POST | `/api/customers` | Lister / créer un client |
 | clients | GET / PUT / DELETE | `/api/customers/{id}` | Lire / modifier / supprimer |
 
-### Règles de validation principales
-
-- Une tournée doit avoir une **ville de départ différente** de la ville d'arrivée (`@AssertTrue`).
-- La capacité d'une tournée est **strictement positive**.
-- L'email d'un client est **unique**, et il est normalisé en minuscules.
-- Le plafond de crédit est positif. L'encours démarre à 0.
+Règles principales :
+- ville de départ différente de la ville d'arrivée ;
+- capacité strictement positive ;
+- email client unique, normalisé en minuscules.
 
 ### Gestion des erreurs
 
-Toutes les erreurs passent par un `@RestControllerAdvice` (`GlobalExceptionHandler`) qui renvoie toujours le même format JSON :
+Toutes les erreurs passent par un `@RestControllerAdvice`, qui renvoie toujours le même format :
 
 ```json
-{
-  "timestamp": "2026-11-11T15:30:00",
-  "status": 409,
-  "error": "Conflict",
-  "message": "La tournée est complète",
-  "path": "/api/routes/1/reservations",
-  "erreursValidation": null
-}
+{ "timestamp": "2026-11-11T15:30:00", "status": 409, "error": "Conflict",
+  "message": "La tournée est complète", "path": "/api/routes/1/reservations", "erreursValidation": null }
 ```
 
 | Code | Cas |
 |---|---|
-| 400 | Données invalides (Bean Validation) : le détail est dans `erreursValidation` |
-| 404 | Ressource introuvable (`ResourceNotFoundException`) |
-| 409 | Règle métier violée (`BusinessException`) ou doublon |
+| 400 | Données invalides (Bean Validation) |
+| 404 | Ressource introuvable |
+| 409 | Règle métier violée ou doublon |
 | 502 | Erreur inattendue d'un service distant |
 | 503 | Service distant indisponible |
 | 500 | Erreur interne |
@@ -235,71 +251,40 @@ Toutes les erreurs passent par un `@RestControllerAdvice` (`GlobalExceptionHandl
 
 ## V2 – Eureka et API Gateway
 
-- **Eureka Server** (`http://localhost:8761`) : chaque microservice s'y enregistre au démarrage sous son nom (`service-reseau`, `service-clients`…). Pour un retrait rapide des services arrêtés, l'auto-préservation est désactivée et l'éviction se fait toutes les 5 s.
-- **API Gateway** (`http://localhost:8080`) : c'est le point d'entrée unique. Le *discovery locator* crée automatiquement une route par service enregistré :
-
-```
-http://localhost:8080/{nom-du-service}/api/...
-ex. http://localhost:8080/service-clients/api/customers
-```
-
-La Gateway ne connaît **aucune adresse en dur**. Elle demande à Eureka où se trouve chaque service, avec répartition de charge si plusieurs instances tournent.
+- **Eureka** (`http://localhost:8761`) : chaque microservice s'y enregistre sous son nom.
+- **API Gateway** (`http://localhost:8080`) : point d'entrée unique. Le *discovery locator* crée une route par service : `http://localhost:8080/{nom-du-service}/api/...`
 
 ---
 
 ## V3 – Configuration centralisée (Config Server)
 
-Le **Config Server** (`http://localhost:8888`, mode `native`) sert les fichiers du dossier `config-repo/` :
+Le **Config Server** (`http://localhost:8888`, mode `native`) sert les fichiers de `config-repo/` :
 
 | Fichier | Contenu |
 |---|---|
-| `application.properties` | Commun à tous : URL Eureka, JPA, console H2 |
+| `application.properties` | Commun : Eureka, JPA, H2, **connexion RabbitMQ**, nom de l'exchange |
 | `service-reseau.properties` | Port 8081, base `reseau-db` |
 | `service-clients.properties` | Port 8082, base `clients-db`, timeouts Feign |
-| `service-expeditions.properties` | Port 8083, base `expeditions-db`, **tarifs**, timeouts Feign |
+| `service-expeditions.properties` | Port 8083, base `expeditions-db`, tarifs, timeouts Feign |
+| `service-notification.properties` | Port 8084, base `notifications-db`, retry RabbitMQ, SMTP |
 | `gateway-service.properties` | Port 8080, discovery locator |
 
-Chaque service ne garde en local que son nom et l'adresse du Config Server :
-
-```properties
-spring.application.name=service-clients
-spring.config.import=configserver:http://localhost:8888
-```
-
-Pour vérifier la configuration servie : `http://localhost:8888/service-expeditions/default`
+Chaque service ne garde en local que `spring.application.name` et `spring.config.import=configserver:http://localhost:8888`.
 
 ---
 
 ## V4 – Communication inter-services (OpenFeign)
-
-### Appels entre services
-
-```mermaid
-flowchart LR
-    EXP[service-expeditions<br/>8083]
-    CLI[service-clients<br/>8082]
-    RES[service-reseau<br/>8081]
-
-    EXP -- "GET route, réserver / libérer une place" --> RES
-    EXP -- "GET client, vérifier crédit, augmenter encours" --> CLI
-    EXP -- "ouvrir / lister les réclamations" --> CLI
-    CLI -- "GET colis (vérifier RETOUR / PERDU)" --> EXP
-```
-
-Les appels passent par **OpenFeign** et utilisent le **nom Eureka** du service, jamais une adresse en dur. Les erreurs distantes sont traduites par un `FeignErrorDecoder` : 404 → 404, 409 → 409, service arrêté → 503. Les timeouts sont fixés dans `config-repo` (connexion 2 s, lecture 5 s).
 
 ### Création d'un colis : règles métier transverses
 
 | Ordre | Vérification | Service appelé | Erreur |
 |---|---|---|---|
 | 1 | La tournée existe | service-reseau | 404 |
-| 2 | L'adresse du destinataire est dans la ville d'arrivée | local | 409 |
-| 3 | Calcul du tarif : `20 + poids × 5` (configurable dans config-repo) | local | – |
-| 4 | Le client est ACTIF et son crédit couvre le montant | service-clients | 409 |
-| 5 | Réservation d'une place (UPDATE atomique : pas de surréservation) | service-reseau | 409 si complète ou partie |
-| 6 | Enregistrement du colis. **En cas d'échec, la place est libérée (compensation)** | local | – |
-
-Le colis reçoit un numéro de suivi unique au format `QS-2026-XXXXXXXX`.
+| 2 | L'adresse est dans la ville d'arrivée | local | 409 |
+| 3 | Tarif : `20 + poids × 5` (config-repo) | local | – |
+| 4 | Client ACTIF et crédit suffisant | service-clients | 409 |
+| 5 | Réservation d'une place (UPDATE atomique) | service-reseau | 409 |
+| 6 | Enregistrement. **En cas d'échec, la place est libérée (compensation)** | local | – |
 
 ### Cycle de vie du colis
 
@@ -308,7 +293,7 @@ stateDiagram-v2
     [*] --> EN_ATTENTE
     EN_ATTENTE --> EN_TRANSIT : départ
     EN_TRANSIT --> EN_TRANSIT : jalon
-    EN_TRANSIT --> LIVRE : livraison (encours du client augmenté)
+    EN_TRANSIT --> LIVRE : livraison (encours augmenté)
     EN_TRANSIT --> RETOUR : retour (réclamation ouverte)
     EN_TRANSIT --> PERDU : perte (réclamation ouverte)
     LIVRE --> [*]
@@ -316,69 +301,93 @@ stateDiagram-v2
     PERDU --> [*]
 ```
 
-- Les transitions autorisées sont définies **dans l'enum** `StatutColis` (`peutPasserA`). Toute transition interdite renvoie **409**.
-- Un colis terminé (livré, retourné, perdu) **libère sa place** sur la tournée.
-- En cas de retour ou de perte, une **réclamation est ouverte automatiquement** après la validation de la transaction (`@TransactionalEventListener(AFTER_COMMIT)`). On n'accepte qu'**une seule réclamation par colis**. Son montant est égal au montant du transport.
-
-### Endpoints ajoutés en V4 (via la Gateway `http://localhost:8080`)
+### Endpoints ajoutés en V4 (via la Gateway)
 
 | Méthode | URL | Rôle |
 |---|---|---|
-| POST | `/service-reseau/api/routes/{id}/reservations` | Réserver une place |
-| DELETE | `/service-reseau/api/routes/{id}/reservations` | Libérer une place |
+| POST / DELETE | `/service-reseau/api/routes/{id}/reservations` | Réserver / libérer une place |
 | POST | `/service-clients/api/customers/{id}/verifications` | Vérifier statut + crédit |
 | POST | `/service-clients/api/customers/{id}/encours` | Augmenter l'encours |
 | POST | `/service-clients/api/customers/{id}/reglements` | Enregistrer un règlement |
-| GET / POST | `/service-expeditions/api/shipments` | Lister (filtres `customerId`, `statut`) / créer un colis |
+| GET / POST | `/service-expeditions/api/shipments` | Lister / créer un colis |
 | GET | `/service-expeditions/api/shipments/{id}` | Un colis + ses jalons |
 | GET | `/service-expeditions/api/shipments/suivi/{numeroSuivi}` | Suivi par numéro |
-| POST | `/service-expeditions/api/shipments/{id}/depart` | EN_ATTENTE → EN_TRANSIT |
-| POST | `/service-expeditions/api/shipments/{id}/jalons` | Ajouter un jalon de suivi |
-| POST | `/service-expeditions/api/shipments/{id}/livraison` | → LIVRE |
-| POST | `/service-expeditions/api/shipments/{id}/retour` | → RETOUR + réclamation |
-| POST | `/service-expeditions/api/shipments/{id}/perte` | → PERDU + réclamation |
+| POST | `/service-expeditions/api/shipments/{id}/depart` · `/jalons` · `/livraison` · `/retour` · `/perte` | Cycle de vie |
 | GET | `/service-expeditions/api/shipments/{id}/details` | **Consultation enrichie** (DTO composé) |
-| GET | `/service-expeditions/api/shipments/suivi/{numeroSuivi}/details` | Idem, par numéro de suivi |
-| GET / POST | `/service-clients/api/claims` | Lister (filtres) / ouvrir une réclamation |
-| GET | `/service-clients/api/claims/{id}` | Une réclamation |
-| POST | `/service-clients/api/claims/{id}/acceptation` | Accepter |
-| POST | `/service-clients/api/claims/{id}/rejet` | Rejeter |
+| GET / POST | `/service-clients/api/claims` | Lister / ouvrir une réclamation |
+| POST | `/service-clients/api/claims/{id}/acceptation` · `/rejet` | Décider |
 
-### Consultation enrichie et dégradation gracieuse
+La **consultation enrichie** assemble le colis, l'expéditeur, la tournée et les réclamations. Si un service est arrêté, la partie manquante vaut `null` et le champ `avertissements` l'explique (**dégradation gracieuse**).
 
-`GET /api/shipments/{id}/details` rassemble en **un seul JSON** :
-- le colis et ses jalons (base locale) ;
-- l'expéditeur (service-clients) ;
-- la tournée (service-reseau) ;
-- les réclamations (service-clients).
+---
 
-Si un service est arrêté, la partie correspondante vaut `null`, et le champ `avertissements` explique ce qui manque. On ne renvoie pas d'erreur 503 pour toute la réponse.
+## V5 – Messagerie asynchrone (RabbitMQ) et notifications par email
 
-```json
-"tournee": null,
-"avertissements": ["Impossible de récupérer la tournée (service-reseau) : Connect timed out ..."]
+### Principe
+
+```mermaid
+flowchart LR
+    EXP[service-expeditions] -- "colis.cree / depart / livre / retour / perte" --> EX{{Exchange<br/>quickship.events<br/>type topic}}
+    CLI[service-clients] -- "reclamation.ouverte / acceptee / rejetee" --> EX
+    EX -- "colis.*" --> Q1[(notification.colis)]
+    EX -- "reclamation.*" --> Q2[(notification.reclamations)]
+    Q1 --> NOT[service-notification]
+    Q2 --> NOT
+    NOT -- "après 3 échecs" --> DLQ[(notification.dlq)]
+    NOT -- "Feign : nom + email" --> CLI
+    NOT -- SMTP --> MAIL[(Gmail)]
 ```
+
+- **Producteurs** : service-expeditions et service-clients publient leurs événements **après le commit** (`@TransactionalEventListener(AFTER_COMMIT)`). Si RabbitMQ est arrêté, le métier n'est pas bloqué.
+- **Exchange `topic`** : le producteur envoie avec une *routing key* (`colis.livre`…). Le **consommateur** déclare ses files et ses abonnements (`colis.*`, `reclamation.*`).
+- **Messages JSON** autonomes : ils contiennent tout le nécessaire (numéro de suivi, client, statut, motif).
+- **Fiabilité** : files **durables**. Si service-notification est arrêté, les messages attendent et sont traités au redémarrage. En cas d'erreur, Spring réessaie **3 fois** (2 s, puis 4 s), puis range le message dans la **Dead Letter Queue** `notification.dlq`.
+- **Email** : chaque notification est enregistrée (historique), puis envoyée par SMTP. Statut : `ENVOYEE`, `ECHEC` (avec la raison) ou `NON_ENVOYEE` (envoi désactivé).
+
+### Endpoints ajoutés en V5
+
+| Méthode | URL | Rôle |
+|---|---|---|
+| GET | `/service-notification/api/notifications` | Historique (filtre `customerId`), les plus récentes d'abord |
+| GET | `/service-notification/api/notifications/{id}` | Une notification |
+
+### Configuration de l'email (aucun secret dans Git)
+
+Le mot de passe n'est **jamais** dans le code ni dans `config-repo` : `spring.mail.password=${MAIL_PASSWORD:}`. Les valeurs sont données au lancement de service-notification par **variables d'environnement** (dans IntelliJ : *Edit Configurations*, puis *Environment variables*) :
+
+```
+MAIL_ACTIF=true;MAIL_HOST=smtp.gmail.com;MAIL_PORT=587;MAIL_AUTH=true;MAIL_STARTTLS=true;
+MAIL_USERNAME=<adresse gmail>;MAIL_PASSWORD=<mot de passe d'application Gmail>;
+MAIL_FROM=<adresse gmail>;MAIL_REDIRECTION=<adresse de test>
+```
+
+`MAIL_REDIRECTION` (mode démonstration) envoie tous les emails vers une adresse de test, en indiquant le vrai destinataire en tête du message. Les clients de test ont en effet de fausses adresses.
+
+### Console RabbitMQ
+
+`http://localhost:15672` (quickship / quickship) : exchange `quickship.events`, files `notification.colis`, `notification.reclamations` et `notification.dlq`.
 
 ---
 
 ## 🚀 Lancer le projet
 
-Prérequis : **JDK 17+**. Maven n'est pas nécessaire, grâce au wrapper `mvnw`.
+Prérequis : **JDK 17+** et **Docker Desktop**.
 
 ```powershell
 git clone https://github.com/salmafarrouj/quick-ship.git
 cd quick-ship
+docker compose up -d          # démarre RabbitMQ
 .\mvnw clean compile
 ```
 
-Démarrer les services **dans cet ordre**, en attendant chaque fois que le précédent soit prêt :
+Démarrer **dans cet ordre** :
 
-1. `config-server` (8888) : il doit démarrer en premier, puisque les autres y lisent leur configuration
+1. `config-server` (8888)
 2. `eureka-server` (8761)
-3. `service-reseau` (8081), `service-clients` (8082), `service-expeditions` (8083)
+3. `service-reseau`, `service-clients`, `service-expeditions`, `service-notification` (avec les variables email)
 4. `gateway-service` (8080)
 
-Vérifier dans **http://localhost:8761** que les 4 services (3 métiers + Gateway) apparaissent avec le statut **UP**.
+Vérifier sur **http://localhost:8761** que les **6 services** sont **UP**, puis attendre environ 30 secondes, le temps que la Gateway rafraîchisse sa liste.
 
 ### Consoles H2
 
@@ -387,30 +396,26 @@ Vérifier dans **http://localhost:8761** que les 4 services (3 métiers + Gatewa
 | reseau | http://localhost:8081/h2-console | `jdbc:h2:mem:reseau-db` |
 | clients | http://localhost:8082/h2-console | `jdbc:h2:mem:clients-db` |
 | expeditions | http://localhost:8083/h2-console | `jdbc:h2:mem:expeditions-db` |
+| notification | http://localhost:8084/h2-console | `jdbc:h2:mem:notifications-db` |
 
 Utilisateur `sa`, mot de passe vide.
 
 ---
 
-## 🧪 Tests
+## 🧪 Tests automatisés (PowerShell)
 
-### Fichiers `.http` (IntelliJ)
+À lancer sur des bases **vides** : redémarrer reseau, clients, expeditions (et notification), puis :
 
-- `service-reseau/http/depots.http`, `service-reseau/http/routes.http`
-- `service-clients/http/customers.http`
-- `gateway-service/http/gateway.http`
+| Script | Vérifie | Résultat |
+|---|---|---|
+| `.\tests\scenario-v4.ps1` | Prépare les données et joue tout le cycle de vie | toutes les requêtes en 200 / 201 |
+| `.\tests\etape6.ps1` | Réclamations (V4) | 14 OK |
+| `.\tests\etape7.ps1` | Consultation enrichie (V4) | 11 OK |
+| `.\tests\v5-etape3.ps1` | Les 13 événements publiés dans RabbitMQ | 13 / 13 |
+| `.\tests\v5-etape4.ps1` | Consommation, files, DLQ, historique | 11 OK |
+| `.\tests\v5-etape5.ps1` | Envoi réel des 13 emails | 4 OK |
 
-### Scripts PowerShell automatisés (V4)
-
-À lancer sur des bases **vides** : redémarrer service-reseau, service-clients et service-expeditions, puis :
-
-```powershell
-.\tests\scenario-v4.ps1   # crée tournée, client, 3 colis et joue tout le cycle de vie
-.\tests\etape6.ps1        # réclamations : 14 vérifications
-.\tests\etape7.ps1        # consultation enrichie : 11 vérifications
-```
-
-Chaque script affiche `OK` / `KO` pour chaque vérification, puis un bilan final.
+Fichiers `.http` (IntelliJ) : `service-reseau/http/`, `service-clients/http/`, `gateway-service/http/`.
 
 ---
 
@@ -419,26 +424,14 @@ Chaque script affiche `OK` / `KO` pour chaque vérification, puis un bilan final
 ```
 quick-ship/
 ├── pom.xml                      # POM parent (multi-modules)
-├── config-repo/                 # Configuration centralisée (lue par config-server)
+├── docker-compose.yml           # RabbitMQ
+├── config-repo/                 # Configuration centralisée
 ├── eureka-server/
 ├── config-server/
 ├── gateway-service/
 ├── service-reseau/              # Depot, Route
-├── service-clients/             # Customer, Claim
-├── service-expeditions/         # Shipment, TrackingEntry
-└── tests/                       # Scripts PowerShell de tests
-```
-
-Organisation interne de chaque microservice métier :
-
-```
-com.quickship.<service>/
-├── entity/        # Entités JPA et enums
-├── repository/    # Spring Data JPA
-├── dto/           # Records d'entrée / sortie
-├── service/       # Logique métier
-├── controller/    # API REST
-├── client/        # Clients OpenFeign (V4)
-├── event/         # Événements internes (V4)
-└── exception/     # Exceptions + GlobalExceptionHandler
+├── service-clients/             # Customer, Claim (+ publication d'événements)
+├── service-expeditions/         # Shipment, TrackingEntry (+ publication d'événements)
+├── service-notification/        # Notification (consommateur RabbitMQ + email)
+└── tests/                       # Scripts PowerShell
 ```
