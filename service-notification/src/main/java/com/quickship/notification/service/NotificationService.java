@@ -10,6 +10,7 @@ import com.quickship.notification.messaging.RedacteurMessages.Contenu;
 import com.quickship.notification.repository.NotificationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.mail.MailException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,7 +18,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * Enregistre les notifications et permet de consulter l'historique.
+ * Enregistre les notifications, envoie les emails et permet de consulter l'historique.
  */
 @Slf4j
 @Service
@@ -27,10 +28,13 @@ public class NotificationService {
 
     private final NotificationRepository notificationRepository;
     private final CustomerClient customerClient;
+    private final EmailService emailService;
 
     /**
-     * Crée la notification d'un événement.
-     * Si service-clients ne répond pas, l'exception remonte : RabbitMQ réessaie (3 fois), puis DLQ.
+     * Crée la notification d'un événement puis envoie l'email.
+     * - Si service-clients ne répond pas : l'exception remonte, RabbitMQ réessaie (3 fois), puis DLQ.
+     * - Si l'email échoue : la notification est gardée avec le statut ECHEC (pas de nouvel essai,
+     *   pour ne pas créer de doublon).
      */
     public Notification enregistrer(String typeEvenement, Long customerId, String reference, Contenu contenu) {
         CustomerDto client = customerClient.findById(customerId);
@@ -48,8 +52,20 @@ public class NotificationService {
                 .build();
 
         Notification enregistree = notificationRepository.save(notification);
-        log.info("Notification {} enregistrée pour {} : {}",
-                enregistree.getId(), client.email(), contenu.sujet());
+
+        try {
+            if (emailService.envoyer(enregistree)) {
+                enregistree.setStatutEnvoi(StatutEnvoi.ENVOYEE);
+                enregistree.setDateEnvoi(LocalDateTime.now());
+            }
+        } catch (MailException e) {
+            log.warn("Échec d'envoi de l'email de la notification {} : {}", enregistree.getId(), e.getMessage());
+            enregistree.setStatutEnvoi(StatutEnvoi.ECHEC);
+            enregistree.setErreur(tronquer(e.getMessage()));
+        }
+
+        log.info("Notification {} ({}) pour {} : {}",
+                enregistree.getId(), enregistree.getStatutEnvoi(), client.email(), contenu.sujet());
         return enregistree;
     }
 
@@ -66,5 +82,13 @@ public class NotificationService {
         return notificationRepository.findById(id)
                 .map(NotificationResponse::fromEntity)
                 .orElseThrow(() -> new ResourceNotFoundException("Notification introuvable avec l'id " + id));
+    }
+
+    /** La colonne « erreur » fait 255 caractères. */
+    private static String tronquer(String texte) {
+        if (texte == null) {
+            return null;
+        }
+        return texte.length() <= 250 ? texte : texte.substring(0, 250) + "...";
     }
 }
