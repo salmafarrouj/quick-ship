@@ -17,6 +17,7 @@ import com.quickship.expeditions.repository.ShipmentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +26,7 @@ import java.text.Normalizer;
 import java.time.LocalDateTime;
 import java.time.Year;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -73,17 +75,36 @@ public class ShipmentService {
     }
 
     /**
+     * V6 : la demande a-t-elle déjà été traitée avec cette clé d'idempotence ?
+     * - vide : clé jamais vue, il faut créer le colis ;
+     * - présent : on renvoie le colis déjà créé (aucun nouvel appel, aucune nouvelle réservation) ;
+     * - 409 : la clé a déjà servi pour une demande différente.
+     */
+    @Transactional(readOnly = true)
+    public Optional<ShipmentResponse> findByCleIdempotence(String cle, ShipmentRequest request) {
+        return shipmentRepository.findByCleIdempotence(cle).map(existant -> {
+            if (!memeDemande(existant, request)) {
+                throw new BusinessException("La clé d'idempotence " + cle
+                        + " a déjà été utilisée pour une autre demande (colis " + existant.getNumeroSuivi() + ")");
+            }
+            log.info("Requête rejouée avec la clé {} : colis {} renvoyé sans nouvelle création",
+                    cle, existant.getNumeroSuivi());
+            return ShipmentResponse.fromEntity(existant);
+        });
+    }
+
+    /**
      * Accepte un nouveau colis :
      * 1. la tournée existe (service-reseau)
      * 2. l'adresse du destinataire est dans la ville d'arrivée de la tournée
      * 3. le montant du transport est calculé par le serveur
      * 4. le compte expéditeur est ACTIF et son crédit couvre le montant (service-clients)
      * 5. une place est réservée sur la tournée (service-reseau)
-     * 6. le colis est enregistré EN_ATTENTE avec un premier jalon
+     * 6. le colis est enregistré EN_ATTENTE avec un premier jalon (et sa clé d'idempotence)
      *    (si l'enregistrement échoue, la place réservée est libérée : compensation)
      * 7. V5 : l'événement colis.cree est publié dans RabbitMQ après le commit
      */
-    public ShipmentResponse create(ShipmentRequest request) {
+    public ShipmentResponse create(ShipmentRequest request, String cleIdempotence) {
         // 1. La tournée existe (404 transmis par l'ErrorDecoder sinon)
         RouteDto route = routeClient.findById(request.routeId());
 
@@ -110,6 +131,7 @@ public class ShipmentService {
                     .montantTransport(montant)
                     .numeroSuivi(genererNumeroSuivi())
                     .statut(StatutColis.EN_ATTENTE)
+                    .cleIdempotence(cleIdempotence)                    // V6 (null si pas de clé)
                     .build();
 
             shipment.ajouterJalon(TrackingEntry.builder()
@@ -131,11 +153,26 @@ public class ShipmentService {
             log.error("Échec de l'enregistrement du colis : libération de la place sur la tournée {}",
                     route.id(), erreur);
             libererPlaceSansEchec(route.id());
+
+            // V6 : deux requêtes simultanées avec la même clé : la contrainte unique a bloqué la seconde
+            if (cleIdempotence != null && erreur instanceof DataIntegrityViolationException) {
+                throw new BusinessException("Une création avec la clé d'idempotence " + cleIdempotence
+                        + " est déjà en cours ou terminée : renvoyez la requête pour obtenir le colis");
+            }
             throw erreur;
         }
     }
 
     // ------------------------------------------------------------------ utilitaires
+
+    /** V6 : la requête rejouée doit être identique à la demande d'origine. */
+    private static boolean memeDemande(Shipment existant, ShipmentRequest request) {
+        return existant.getCustomerId().equals(request.customerId())
+                && existant.getRouteId().equals(request.routeId())
+                && Double.compare(existant.getPoids(), request.poids()) == 0
+                && existant.getDestinataireNom().equalsIgnoreCase(request.destinataireNom().trim())
+                && existant.getAdresseDestinataire().equalsIgnoreCase(request.adresseDestinataire().trim());
+    }
 
     /** L'adresse du destinataire doit mentionner la ville d'arrivée (sans tenir compte des accents). */
     private void verifierDestination(String adresse, RouteDto route) {

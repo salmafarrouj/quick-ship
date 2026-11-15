@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,6 +19,7 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * API REST des colis.
@@ -26,6 +28,9 @@ import java.util.List;
 @RequestMapping("/api/shipments")
 @RequiredArgsConstructor
 public class ShipmentController {
+
+    /** V6 : en-tête envoyé par le client pour rendre la création idempotente. */
+    public static final String EN_TETE_IDEMPOTENCE = "Idempotency-Key";
 
     private final ShipmentService shipmentService;
 
@@ -48,10 +53,30 @@ public class ShipmentController {
         return shipmentService.findByNumeroSuivi(numeroSuivi);
     }
 
-    /** POST /api/shipments → 201 Created */
+    /**
+     * POST /api/shipments
+     * - 201 Created : nouveau colis
+     * - 200 OK + Idempotent-Replay: true : même clé déjà traitée, colis existant renvoyé
+     * - 409 : même clé utilisée pour une autre demande
+     */
     @PostMapping
-    public ResponseEntity<ShipmentResponse> create(@Valid @RequestBody ShipmentRequest request) {
-        ShipmentResponse created = shipmentService.create(request);
+    public ResponseEntity<ShipmentResponse> create(
+            @Valid @RequestBody ShipmentRequest request,
+            @RequestHeader(value = EN_TETE_IDEMPOTENCE, required = false) String cleIdempotence) {
+
+        String cle = (cleIdempotence == null || cleIdempotence.isBlank()) ? null : cleIdempotence.trim();
+
+        // V6 : requête déjà traitée ? On renvoie le même colis, sans rien recréer.
+        if (cle != null) {
+            Optional<ShipmentResponse> dejaCree = shipmentService.findByCleIdempotence(cle, request);
+            if (dejaCree.isPresent()) {
+                return ResponseEntity.ok()
+                        .header("Idempotent-Replay", "true")
+                        .body(dejaCree.get());
+            }
+        }
+
+        ShipmentResponse created = shipmentService.create(request, cle);
 
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
                 .path("/{id}")

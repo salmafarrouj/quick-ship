@@ -67,6 +67,13 @@ public class Shipment {
     @Column(nullable = false, length = 20)
     private StatutColis statut;
 
+    /**
+     * V6 : clé d'idempotence envoyée par le client (en-tête Idempotency-Key).
+     * Unique : une même demande ne peut pas créer deux colis. Facultative.
+     */
+    @Column(name = "cle_idempotence", unique = true, length = 255)
+    private String cleIdempotence;
+
     /** Les jalons de suivi du colis, du plus ancien au plus récent. */
     @OneToMany(mappedBy = "shipment", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("date ASC")
