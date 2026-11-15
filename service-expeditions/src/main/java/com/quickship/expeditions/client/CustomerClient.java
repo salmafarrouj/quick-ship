@@ -8,8 +8,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 
 /**
  * Appels REST vers service-clients, trouvé par son nom dans Eureka.
+ * V6 : protégés par Circuit Breaker + Timeout (+ Retry pour les GET), avec réponse de repli.
  */
-@FeignClient(name = "service-clients", path = "/api/customers")
+@FeignClient(name = "service-clients", path = "/api/customers",
+        fallbackFactory = CustomerClientFallbackFactory.class)
 public interface CustomerClient {
 
     @GetMapping("/{id}")

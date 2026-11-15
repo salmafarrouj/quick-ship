@@ -8,8 +8,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 
 /**
  * Appels REST vers service-reseau, trouvé par son nom dans Eureka.
+ * V6 : protégés par Circuit Breaker + Timeout (+ Retry pour les GET), avec réponse de repli.
  */
-@FeignClient(name = "service-reseau", path = "/api/routes")
+@FeignClient(name = "service-reseau", path = "/api/routes",
+        fallbackFactory = RouteClientFallbackFactory.class)
 public interface RouteClient {
 
     @GetMapping("/{id}")

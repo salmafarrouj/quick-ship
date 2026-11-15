@@ -2,8 +2,10 @@ package com.quickship.expeditions.exception;
 
 import feign.FeignException;
 import feign.RetryableException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -38,11 +40,36 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.CONFLICT, ex.getMessage(), request, null);
     }
 
-    /** Service distant arrêté (plus aucune instance dans Eureka) → 503 */
+    /** Service distant arrêté, délai dépassé ou circuit ouvert (via les fallbacks) → 503 */
     @ExceptionHandler(ServiceIndisponibleException.class)
     public ResponseEntity<ErrorResponse> handleIndisponible(ServiceIndisponibleException ex,
                                                             HttpServletRequest request) {
         return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, null);
+    }
+
+    /** V6 : circuit ouvert sur un client sans fallback → 503 immédiat */
+    @ExceptionHandler(CallNotPermittedException.class)
+    public ResponseEntity<ErrorResponse> handleCircuitOuvert(CallNotPermittedException ex,
+                                                             HttpServletRequest request) {
+        return build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Circuit ouvert : le service distant est momentanément coupé, réessayez dans quelques secondes",
+                request, null);
+    }
+
+    /** V6 : échec d'un client Feign sans fallback : on traite la vraie cause */
+    @ExceptionHandler(NoFallbackAvailableException.class)
+    public ResponseEntity<ErrorResponse> handleSansFallback(NoFallbackAvailableException ex,
+                                                            HttpServletRequest request) {
+        Throwable cause = ex.getCause();
+        if (cause instanceof ResourceNotFoundException introuvable) {
+            return handleNotFound(introuvable, request);
+        }
+        if (cause instanceof BusinessException regle) {
+            return handleBusiness(regle, request);
+        }
+        log.warn("Appel distant en échec : {}", cause != null ? cause.getMessage() : ex.getMessage());
+        return build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Un service distant est indisponible, réessayez plus tard", request, null);
     }
 
     /** Service distant injoignable (connexion refusée, délai dépassé) → 503 */
