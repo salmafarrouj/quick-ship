@@ -1,7 +1,7 @@
 package com.quickship.expeditions.messaging;
 
 /**
- * Les événements de colis publiés dans RabbitMQ, avec leur routing key.
+ * Les types d'événements de colis publiés dans Kafka (topic quickship.colis.events).
  */
 public enum TypeEvenementColis {
 
@@ -11,13 +11,14 @@ public enum TypeEvenementColis {
     RETOUR("colis.retour"),
     PERTE("colis.perte");
 
-    private final String routingKey;
+    /** Code lisible de l'événement (utilisé dans les logs et l'historique des notifications). */
+    private final String code;
 
-    TypeEvenementColis(String routingKey) {
-        this.routingKey = routingKey;
+    TypeEvenementColis(String code) {
+        this.code = code;
     }
 
-    public String getRoutingKey() {
-        return routingKey;
+    public String getCode() {
+        return code;
     }
 }

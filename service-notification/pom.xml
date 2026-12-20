@@ -15,7 +15,7 @@
     <artifactId>service-notification</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>service-notification</name>
-    <description>Quick-Ship - notifications asynchrones (RabbitMQ + email)</description>
+    <description>Quick-Ship - notifications asynchrones (Kafka + email)</description>
 
     <properties>
         <java.version>17</java.version>
@@ -30,10 +30,10 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
 
-        <!-- V5 : RabbitMQ (réception des événements) -->
+        <!-- V7 : Kafka (consommateur des événements) - remplace RabbitMQ (spring-boot-starter-amqp) -->
         <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-amqp</artifactId>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
         </dependency>
 
         <!-- V5 : envoi des emails -->
@@ -83,6 +83,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- V7 : outils de test Kafka -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka-test</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

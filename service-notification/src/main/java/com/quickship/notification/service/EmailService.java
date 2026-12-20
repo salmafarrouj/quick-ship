@@ -9,7 +9,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 
 /**
- * Envoi des emails par SMTP (Gmail).
+ * Envoi des emails par SMTP : Mailpit en V7 (localhost:1025), ou Gmail via les variables d'environnement.
  */
 @Slf4j
 @Service
@@ -21,7 +21,8 @@ public class EmailService {
     @Value("${quickship.notification.email.actif:false}")
     private boolean actif;
 
-    @Value("${spring.mail.username:}")
+    /** V7 : adresse de l'expéditeur (Mailpit n'a pas d'identifiant ; avec Gmail c'est MAIL_USERNAME). */
+    @Value("${quickship.notification.email.expediteur:notifications@quickship.local}")
     private String expediteur;
 
     @Value("${quickship.notification.email.redirection:}")

@@ -1,7 +1,7 @@
 package com.quickship.clients.messaging;
 
 /**
- * Les événements de réclamation publiés dans RabbitMQ, avec leur routing key.
+ * Les types d'événements de réclamation publiés dans Kafka (topic quickship.reclamations.events).
  */
 public enum TypeEvenementReclamation {
 
@@ -9,13 +9,14 @@ public enum TypeEvenementReclamation {
     ACCEPTEE("reclamation.acceptee"),
     REJETEE("reclamation.rejetee");
 
-    private final String routingKey;
+    /** Code lisible de l'événement (utilisé dans les logs et l'historique des notifications). */
+    private final String code;
 
-    TypeEvenementReclamation(String routingKey) {
-        this.routingKey = routingKey;
+    TypeEvenementReclamation(String code) {
+        this.code = code;
     }
 
-    public String getRoutingKey() {
-        return routingKey;
+    public String getCode() {
+        return code;
     }
 }

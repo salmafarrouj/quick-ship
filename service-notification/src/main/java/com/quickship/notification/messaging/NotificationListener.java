@@ -1,17 +1,17 @@
 package com.quickship.notification.messaging;
 
-import com.quickship.notification.config.RabbitConfig;
 import com.quickship.notification.service.NotificationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.amqp.support.AmqpHeaders;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
 
 /**
- * Consomme les événements métier publiés dans RabbitMQ.
+ * V7 : consomme les événements métier publiés dans Kafka (remplace les @RabbitListener de la V5).
+ * Les deux listeners font partie du même groupe : notification-service-group.
  */
 @Slf4j
 @Component
@@ -21,19 +21,31 @@ public class NotificationListener {
     private final RedacteurMessages redacteur;
     private final NotificationService notificationService;
 
-    @RabbitListener(queues = RabbitConfig.FILE_COLIS)
+    /** Événements de colis : le JSON est converti en EvenementColis (notre copie locale du contrat). */
+    @KafkaListener(topics = "${quickship.kafka.topic.colis}",
+            properties = "spring.json.value.default.type=com.quickship.notification.messaging.EvenementColis")
     public void surEvenementColis(@Payload EvenementColis evenement,
-                                  @Header(AmqpHeaders.RECEIVED_ROUTING_KEY) String routingKey) {
-        log.info("Reçu {} pour le colis {}", routingKey, evenement.numeroSuivi());
-        notificationService.enregistrer(routingKey, evenement.customerId(),
+                                  @Header(KafkaHeaders.RECEIVED_PARTITION) int partition,
+                                  @Header(KafkaHeaders.OFFSET) long offset) {
+        log.info("[Kafka] Message reçu : {} colis={} partition={} offset={} eventId={} (contrat v{})",
+                evenement.code(), evenement.numeroSuivi(), partition, offset,
+                evenement.eventId(), evenement.eventVersion());
+
+        notificationService.enregistrer(evenement.code(), evenement.customerId(),
                 evenement.numeroSuivi(), redacteur.pour(evenement));
     }
 
-    @RabbitListener(queues = RabbitConfig.FILE_RECLAMATIONS)
+    /** Événements de réclamation. */
+    @KafkaListener(topics = "${quickship.kafka.topic.reclamations}",
+            properties = "spring.json.value.default.type=com.quickship.notification.messaging.EvenementReclamation")
     public void surEvenementReclamation(@Payload EvenementReclamation evenement,
-                                        @Header(AmqpHeaders.RECEIVED_ROUTING_KEY) String routingKey) {
-        log.info("Reçu {} pour la réclamation {}", routingKey, evenement.claimId());
-        notificationService.enregistrer(routingKey, evenement.customerId(),
+                                        @Header(KafkaHeaders.RECEIVED_PARTITION) int partition,
+                                        @Header(KafkaHeaders.OFFSET) long offset) {
+        log.info("[Kafka] Message reçu : {} réclamation={} partition={} offset={} eventId={} (contrat v{})",
+                evenement.code(), evenement.claimId(), partition, offset,
+                evenement.eventId(), evenement.eventVersion());
+
+        notificationService.enregistrer(evenement.code(), evenement.customerId(),
                 "Réclamation " + evenement.claimId(), redacteur.pour(evenement));
     }
 }
