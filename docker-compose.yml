@@ -1,22 +1,89 @@
 # ============================================================
-# Quick-Ship - Infrastructure Docker
-# Démarrer :  docker compose up -d
-# Arrêter  :  docker compose down
+# Quick-Ship V7 - Infrastructure Docker
+#   Kafka (mode KRaft, sans ZooKeeper) + Kafka UI + Mailpit
+#
+# Démarrer   :  docker compose up -d
+# Vérifier   :  docker compose ps
+# Arrêter    :  docker compose down
+# Tout remettre à zéro (supprime les messages Kafka) : docker compose down -v
 # ============================================================
+
+networks:
+  quickship-net:
+    driver: bridge
+
 services:
 
-  rabbitmq:
-    image: rabbitmq:3.13-management      # RabbitMQ + interface web d'administration
-    container_name: quickship-rabbitmq
+  # ---------- Mailpit : faux serveur SMTP pour les tests ----------
+  # SMTP : localhost:1025   |   Interface web (boîte de réception) : http://localhost:8025
+  mailpit:
+    image: axllent/mailpit
+    container_name: quickship-mailpit
+    networks:
+      - quickship-net
     ports:
-      - "5672:5672"                      # port AMQP : utilisé par les microservices
-      - "15672:15672"                    # interface web : http://localhost:15672
+      - "127.0.0.1:1025:1025"   # SMTP (utilisé par service-notification)
+      - "127.0.0.1:8025:8025"   # interface web
+
+  # ---------- Kafka : un seul nœud, à la fois broker et contrôleur (KRaft) ----------
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: quickship-kafka
+    networks:
+      - quickship-net
+    ports:
+      - "127.0.0.1:9092:9092"   # accès depuis Windows (les microservices Spring)
     environment:
-      RABBITMQ_DEFAULT_USER: quickship
-      RABBITMQ_DEFAULT_PASS: quickship
+      # Identité et rôles du nœud
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+
+      # Points d'écoute : INTERNAL (conteneurs Docker), EXTERNAL (Windows), CONTROLLER (KRaft)
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # Adresses annoncées aux clients
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092,CONTROLLER://kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+
+      # Un seul broker : une seule copie des topics internes
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+      # Les topics sont créés à la main (étape 2), jamais automatiquement
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Rétention des messages : 7 jours (on peut les relire)
+      KAFKA_LOG_RETENTION_HOURS: 168
+      # Les consommateurs démarrent sans attendre
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Identifiant du cluster KRaft : ne pas changer tant que le volume existe
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qg"
     volumes:
-      - rabbitmq-data:/var/lib/rabbitmq  # les messages survivent à un redémarrage du conteneur
-    restart: unless-stopped
+      - kafka-data:/var/lib/kafka/data   # les messages survivent à un redémarrage
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # ---------- Kafka UI : interface d'administration ----------
+  # http://localhost:8090
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: quickship-kafka-ui
+    networks:
+      - quickship-net
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: quickship
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy   # attend que Kafka soit prêt
 
 volumes:
-  rabbitmq-data:
+  kafka-data:

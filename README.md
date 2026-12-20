@@ -17,8 +17,9 @@ Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clie
 - [x] **V4** – Communication inter-services (**OpenFeign**) : création de colis avec règles métier transverses, cycle de vie, réclamations automatiques, consultation enrichie
 - [x] **V5** – Messagerie asynchrone (**RabbitMQ**) et service de notification par **email**
 - [x] **V6** – Résilience (**Resilience4j** : Circuit Breaker, Retry, Timeout, fallbacks) et **idempotence** des créations
+- [x] **V7** – Migration de la messagerie **RabbitMQ → Apache Kafka** (mode KRaft), contrats d'événement versionnés, emails de test avec **Mailpit**
 
-Chaque version validée est marquée par un **tag Git** (`v1` à `v6`).
+Chaque version validée est marquée par un **tag Git** (`v1` à `v7`).
 
 ---
 
@@ -30,8 +31,8 @@ Chaque version validée est marquée par un **tag Git** (`v1` à `v6`).
 | Framework | Spring Boot 3.5.6 |
 | Microservices | Spring Cloud 2025.0.0 (Eureka, Gateway, Config, OpenFeign, Circuit Breaker) |
 | Résilience | Resilience4j (Circuit Breaker, TimeLimiter) + Retryer Feign |
-| Messagerie | RabbitMQ 3.13 (Spring AMQP), lancé avec **Docker Compose** |
-| Email | Spring Mail (SMTP Gmail) |
+| Messagerie | **Apache Kafka 3.9** (mode KRaft, sans ZooKeeper) + Spring Kafka, **Kafka UI** — lancés avec **Docker Compose** (RabbitMQ en V5, remplacé en V7) |
+| Email | Spring Mail : **Mailpit** en développement (V7), Gmail possible par variables d'environnement |
 | Persistance | Spring Data JPA / Hibernate, base **H2 en mémoire** (une base par service) |
 | Validation | Bean Validation (`@NotBlank`, `@Positive`, `@AssertTrue`…) |
 | Outils | Maven multi-modules (`mvnw`), Lombok, Docker, IntelliJ IDEA, Git / GitHub |
@@ -61,10 +62,10 @@ flowchart TB
     CLI -- Feign --> EXP
     NOT -- Feign --> CLI
 
-    EXP -- événements colis --> MQ[[RabbitMQ<br/>5672 / 15672]]
-    CLI -- événements réclamations --> MQ
-    MQ -- files --> NOT
-    NOT -- SMTP --> MAIL[(Gmail)]
+    EXP -- "topic quickship.colis.events" --> K[[Kafka KRaft<br/>9092]]
+    CLI -- "topic quickship.reclamations.events" --> K
+    K -- "groupe notification-service-group" --> NOT
+    NOT -- SMTP --> MAIL[(Mailpit<br/>1025 / 8025)]
 
     RES --- DB1[(H2 reseau-db)]
     CLI --- DB2[(H2 clients-db)]
@@ -83,7 +84,9 @@ Tous les services s'inscrivent dans **Eureka** et lisent leur configuration dans
 | `service-clients` | 8082 | Comptes clients, crédit / encours, réclamations |
 | `service-expeditions` | 8083 | Colis, tarification, cycle de vie, suivi, résilience |
 | `service-notification` | 8084 | Consommation des événements, historique et envoi des emails |
-| RabbitMQ (Docker) | 5672 / 15672 | Courtier de messages / console web |
+| Kafka (Docker) | 9092 | Broker d'événements, mode KRaft (V7) |
+| Kafka UI (Docker) | 8090 | Interface web : topics, messages, groupes de consommateurs |
+| Mailpit (Docker) | 1025 / 8025 | Faux serveur SMTP / boîte de réception web |
 
 Chaque service a **sa propre base de données** (*database per service*). Les services communiquent par API REST (synchrone) ou par messages (asynchrone).
 
@@ -255,11 +258,11 @@ Toutes les erreurs passent par un `@RestControllerAdvice` au format commun :
 
 | Fichier de `config-repo/` | Contenu |
 |---|---|
-| `application.properties` | Commun : Eureka, JPA, H2, connexion RabbitMQ, nom de l'exchange |
+| `application.properties` | Commun : Eureka, JPA, H2, adresse de Kafka, noms des topics (V7) |
 | `service-reseau.properties` | Port 8081, base `reseau-db` |
 | `service-clients.properties` | Port 8082, base `clients-db`, timeouts Feign |
 | `service-expeditions.properties` | Port 8083, base, tarifs, timeouts Feign, **circuit breaker + retry** |
-| `service-notification.properties` | Port 8084, base, retry RabbitMQ, SMTP |
+| `service-notification.properties` | Port 8084, base, consommateur Kafka (V7), SMTP |
 | `gateway-service.properties` | Port 8080, discovery locator |
 
 ---
@@ -308,6 +311,8 @@ stateDiagram-v2
 ---
 
 ## V5 – Messagerie asynchrone (RabbitMQ) et notifications par email
+
+> ℹ️ En **V7**, RabbitMQ a été **remplacé par Kafka** (voir la section V7). Cette section décrit la version V5 (tag `v5`).
 
 ```mermaid
 flowchart LR
@@ -389,6 +394,61 @@ curl.exe -X POST http://localhost:8080/service-expeditions/api/shipments `
 
 ---
 
+## V7 – Migration RabbitMQ → Apache Kafka
+
+```mermaid
+flowchart LR
+    EXP[service-expeditions<br/>producteur] -- "clé = shipmentId<br/>colis.cree / depart / livre / retour / perte" --> T1[(topic<br/>quickship.colis.events<br/>3 partitions)]
+    CLI[service-clients<br/>producteur] -- "clé = claimId<br/>reclamation.ouverte / acceptee / rejetee" --> T2[(topic<br/>quickship.reclamations.events<br/>3 partitions)]
+    T1 --> NOT[service-notification<br/>groupe notification-service-group]
+    T2 --> NOT
+    NOT -- "Feign : nom + email" --> CLI
+    NOT -- SMTP --> MAIL[(Mailpit)]
+```
+
+**Pourquoi Kafka ?** RabbitMQ supprime un message dès qu'il est consommé. Kafka **conserve** les événements (rétention de 7 jours) : on peut les **relire**, et plusieurs groupes de consommateurs indépendants peuvent lire le même topic. C'est la première brique d'une **architecture orientée événements**. Le projet reste **hybride** : REST / OpenFeign pour les lectures et les décisions immédiates (vérifier un crédit, réserver une place), Kafka pour les traitements différés (les notifications).
+
+### Infrastructure (`docker-compose.yml`)
+
+- **Kafka 3.9 en mode KRaft** : un seul nœud, à la fois broker et contrôleur, sans ZooKeeper.
+- **Topics créés à la main** (`KAFKA_AUTO_CREATE_TOPICS_ENABLE=false`) : 3 partitions, facteur de réplication 1 (un seul broker).
+- **Kafka UI** sur http://localhost:8090 et **Mailpit** sur http://localhost:8025.
+
+```powershell
+docker exec quickship-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --topic quickship.colis.events --partitions 3 --replication-factor 1
+docker exec quickship-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --topic quickship.reclamations.events --partitions 3 --replication-factor 1
+```
+
+### Contrat d'événement versionné
+
+Chaque événement (`EvenementColis`, `EvenementReclamation`) contient `eventId` (UUID unique), `eventVersion` (**1**) et `occurredAt` (date UTC ISO-8601), puis les données métier. Le producteur et le consommateur ont **chacun leur propre record Java** avec le même JSON : il n'y a pas de module partagé. Un changement incompatible donnerait une version 2.
+
+### Producteurs (service-expeditions, service-clients)
+
+- `KafkaTemplate.send(topic, clé, événement)`, sérialisation JSON, **après le commit** de la transaction (`@TransactionalEventListener(AFTER_COMMIT)`).
+- **Clé = identifiant du colis (ou de la réclamation)** : tous ses événements vont dans **la même partition**, où **l'ordre est garanti** (créé → départ → livré).
+- `acks=all` (durabilité), `enable.idempotence=true` (pas de doublon dû au réseau), `max.block.ms=5000` (Kafka arrêté ne bloque pas la requête plus de 5 s).
+
+### Consommateur (service-notification)
+
+- Deux `@KafkaListener` (un par topic) dans le groupe **`notification-service-group`**. Chaque listener indique la classe cible du JSON.
+- `enable-auto-commit=false` et `ack-mode=record` : l'offset est validé **après** le traitement de chaque message → sémantique **at least once**.
+- `ErrorHandlingDeserializer` : un message au JSON illisible ne bloque pas la partition.
+- `DefaultErrorHandler` : **3 essais** espacés de 2 s, puis le message est journalisé et ignoré. Il reste lisible dans le topic.
+- Emails envoyés à **Mailpit** (`localhost:1025`) : aucun mot de passe nécessaire. Gmail reste possible avec `MAIL_HOST`, `MAIL_PORT`, `MAIL_AUTH=true`, `MAIL_USERNAME` et `MAIL_PASSWORD`.
+
+### Ce qui a été retiré
+
+`spring-boot-starter-amqp` (3 pom.xml), les 3 `RabbitConfig.java`, les propriétés `spring.rabbitmq.*` de config-repo et le conteneur RabbitMQ.
+
+### Limites connues
+
+- **Publication après le commit, sans Transactional Outbox** : si Kafka est indisponible à cet instant, le colis est enregistré mais l'événement est **perdu**. Le pattern Outbox (V8) corrigerait cette limite.
+- **At least once** : si le service plante entre l'envoi de l'email et la validation de l'offset, le message est relu et l'email peut partir **deux fois**. L'`eventId` permettrait de détecter ces doublons.
+- **Un seul broker** : pas de haute disponibilité. En production : au moins 3 nœuds, `replication-factor=3`, `min.insync.replicas=2`.
+
+---
+
 ## 🚀 Lancer le projet
 
 Prérequis : **JDK 17+** et **Docker Desktop**.
@@ -396,7 +456,8 @@ Prérequis : **JDK 17+** et **Docker Desktop**.
 ```powershell
 git clone https://github.com/salmafarrouj/quick-ship.git
 cd quick-ship
-docker compose up -d          # démarre RabbitMQ
+docker compose up -d          # démarre Kafka (KRaft), Kafka UI et Mailpit
+# Première fois : créer les 2 topics Kafka (voir la section V7)
 .\mvnw clean compile
 ```
 
@@ -404,7 +465,7 @@ Démarrer **dans cet ordre** :
 
 1. `config-server` (8888)
 2. `eureka-server` (8761)
-3. `service-reseau`, `service-clients`, `service-expeditions`, `service-notification` (avec les variables email)
+3. `service-reseau`, `service-clients`, `service-expeditions`, `service-notification`
 4. `gateway-service` (8080)
 
 Vérifier sur **http://localhost:8761** que les **6 services** sont **UP**, puis attendre environ **30 à 60 secondes** : la Gateway rafraîchit sa liste depuis Eureka. Après chaque `clean compile`, relancer les services modifiés.
@@ -429,12 +490,13 @@ Utilisateur `sa`, mot de passe vide.
 | `.\tests\scenario-v4.ps1` | Prépare les données et joue tout le cycle de vie (bases vides) | requêtes en 200 / 201 |
 | `.\tests\etape6.ps1` | Réclamations (V4) | 14 OK |
 | `.\tests\etape7.ps1` | Consultation enrichie (V4) | 11 OK |
-| `.\tests\v5-etape3.ps1` | 13 événements publiés dans RabbitMQ | 13 / 13 |
-| `.\tests\v5-etape4.ps1` | Consommation, files, DLQ, historique | 11 OK |
+| `.\tests\v5-etape3.ps1` | 13 événements publiés dans RabbitMQ (**tag v5 uniquement**) | 13 / 13 |
+| `.\tests\v5-etape4.ps1` | Consommation, files, DLQ, historique (**tag v5 uniquement**) | 11 OK |
 | `.\tests\v5-etape5.ps1` | Envoi réel des 13 emails | 4 OK |
 | `.\tests\v6-etape1.ps1` | Non-régression avec Resilience4j, erreurs métier ignorées par les circuits | 8 OK |
 | `.\tests\v6-etape2.ps1` | Démo interactive du Circuit Breaker (CLOSED, OPEN, HALF_OPEN, CLOSED) | 6 OK |
 | `.\tests\v6-etape3.ps1` | Idempotence de la création de colis | 8 OK |
+| `.\tests\v7-kafka.ps1` | Kafka de bout en bout : topics, 7 événements consommés, 7 emails dans Mailpit, ordre par partition, contrat versionné, lag = 0 | 21 OK |
 
 ---
 
@@ -443,7 +505,7 @@ Utilisateur `sa`, mot de passe vide.
 ```
 quick-ship/
 ├── pom.xml                      # POM parent (multi-modules)
-├── docker-compose.yml           # RabbitMQ
+├── docker-compose.yml           # Kafka (KRaft) + Kafka UI + Mailpit
 ├── config-repo/                 # Configuration centralisée
 ├── eureka-server/
 ├── config-server/
@@ -451,6 +513,6 @@ quick-ship/
 ├── service-reseau/              # Depot, Route
 ├── service-clients/             # Customer, Claim (+ publication d'événements)
 ├── service-expeditions/         # Shipment, TrackingEntry (+ événements, résilience, idempotence)
-├── service-notification/        # Notification (consommateur RabbitMQ + email)
+├── service-notification/        # Notification (consommateur Kafka + email)
 └── tests/                       # Scripts PowerShell
 ```
