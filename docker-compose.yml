@@ -52,17 +52,21 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
 
-      # Les topics sont créés à la main (étape 2), jamais automatiquement
+      # Les topics sont créés à la main, jamais automatiquement
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       # Rétention des messages : 7 jours (on peut les relire)
       KAFKA_LOG_RETENTION_HOURS: 168
       # Les consommateurs démarrent sans attendre
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
 
+      # Les données (topics, messages, offsets) sont écrites dans le volume kafka-data :
+      # elles survivent à "docker compose down" (sans -v)
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
       # Identifiant du cluster KRaft : ne pas changer tant que le volume existe
       CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qg"
     volumes:
-      - kafka-data:/var/lib/kafka/data   # les messages survivent à un redémarrage
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
       interval: 15s
