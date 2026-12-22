@@ -14,6 +14,8 @@ import com.quickship.expeditions.exception.ResourceNotFoundException;
 import com.quickship.expeditions.messaging.ColisPayloads;
 import com.quickship.expeditions.messaging.MessageSaga;
 import com.quickship.expeditions.repository.ShipmentRepository;
+import com.quickship.expeditions.vue.ColisVue;
+import com.quickship.expeditions.vue.ColisVueRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -40,6 +42,7 @@ public class ShipmentService {
     private final ShipmentRepository shipmentRepository;
     private final TarifCalculator tarifCalculator;
     private final ApplicationEventPublisher evenements;
+    private final ColisVueRepository colisVueRepository;   // V8.2
 
     /** Liste les colis, avec filtres optionnels par expéditeur et par statut. */
     @Transactional(readOnly = true)
@@ -93,7 +96,7 @@ public class ShipmentService {
     /**
      * V8 : point d'entrée de la saga chorégraphiée. AUCUN appel à un autre service :
      * 1. le montant du transport est calculé ici (service-expeditions possède la tarification) ;
-     * 2. le colis est enregistré EN_ATTENTE_CLIENT, avec sa clé d'idempotence ;
+     * 2. le colis est enregistré EN_ATTENTE_CLIENT, avec sa clé d'idempotence (V8.2 : et sa ligne colis_vue) ;
      * 3. l'événement colis.cree est publié après le commit (correlationId = clé d'idempotence).
      * La suite se fait par événements : service-clients valide le compte, service-reseau réserve la place.
      * Le contrôleur répond 202 Accepted : la demande est acceptée, le résultat viendra plus tard.
@@ -125,6 +128,9 @@ public class ShipmentService {
                     .build());
 
             Shipment enregistre = shipmentRepository.saveAndFlush(shipment);
+
+            // V8.2 : la vue de lecture naît dans la MÊME transaction que le colis (lisible dès la réponse 202)
+            colisVueRepository.save(ColisVue.nouvelle(enregistre));
 
             ColisCreeEvent evenement = ColisCreeEvent.racine(cle, ColisPayloads.depuis(enregistre));
             evenements.publishEvent(new MessageSaga(TopicsSaga.COLIS_CREE,
