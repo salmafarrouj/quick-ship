@@ -9,6 +9,7 @@ import com.quickship.contratevent.reseau.ColisPlaceReserveeEvent;
 import com.quickship.reseau.entity.Reservation;
 import com.quickship.reseau.entity.Route;
 import com.quickship.reseau.entity.StatutReservation;
+import com.quickship.reseau.inbox.Inbox;
 import com.quickship.reseau.messaging.MessageSaga;
 import com.quickship.reseau.repository.ReservationRepository;
 import com.quickship.reseau.repository.RouteRepository;
@@ -25,6 +26,7 @@ import java.util.Optional;
 
 /**
  * V8 : étape « place » de la saga (service-reseau possède la capacité des tournées).
+ * V8.1 : garde d'inbox en premier dans chaque traitement ; publication via l'outbox.
  */
 @Slf4j
 @Service
@@ -35,6 +37,7 @@ public class ReservationService {
     private final RouteRepository routeRepository;
     private final ReservationRepository reservationRepository;
     private final ApplicationEventPublisher evenements;
+    private final Inbox inbox;   // V8.1
 
     /**
      * colis.client.valide : réserve une place, dans UNE transaction
@@ -42,6 +45,9 @@ public class ReservationService {
      * Vérifie : tournée existante, pas encore partie, adresse dans la ville d'arrivée, place disponible.
      */
     public void surClientValide(ColisClientValideEvent e) {
+        if (!inbox.premiereFois(e.eventId())) {
+            return;
+        }
         ColisPayload colis = e.colis();
         String cle = String.valueOf(colis.id());
 
@@ -93,6 +99,9 @@ public class ReservationService {
      * Idempotent : un second colis.annule ne libère rien (UPDATE conditionnel RESERVEE → LIBEREE).
      */
     public void surColisAnnule(ColisAnnuleEvent e) {
+        if (!inbox.premiereFois(e.eventId())) {
+            return;
+        }
         Long shipmentId = e.colis().id();
         if (reservationRepository.liberer(shipmentId) == 0) {
             log.info("[Saga] colis.annule pour le colis {} : aucune place réservée à libérer", shipmentId);

@@ -1,5 +1,7 @@
 package com.quickship.clients.messaging;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -15,12 +17,14 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Component
 public class EvenementReclamationPublisher {
 
-    private final KafkaTemplate<String, EvenementReclamation> kafkaTemplate;
+    private final KafkaTemplate<String, String> kafkaTemplate;
+    private final ObjectMapper objectMapper;   // V8.1 : le producteur envoie du texte (StringSerializer)
     private final String topic;
 
-    public EvenementReclamationPublisher(KafkaTemplate<String, EvenementReclamation> kafkaTemplate,
+    public EvenementReclamationPublisher(KafkaTemplate<String, String> kafkaTemplate, ObjectMapper objectMapper,
                                          @Value("${quickship.kafka.topic.reclamations}") String topic) {
         this.kafkaTemplate = kafkaTemplate;
+        this.objectMapper = objectMapper;
         this.topic = topic;
     }
 
@@ -33,7 +37,7 @@ public class EvenementReclamationPublisher {
         // Clé = claimId : tous les événements d'une même réclamation vont dans la même partition
         String cle = evenement.cle();
         try {
-            kafkaTemplate.send(topic, cle, evenement)
+            kafkaTemplate.send(topic, cle, enJson(evenement))
                     .whenComplete((resultat, erreur) -> {
                         if (erreur != null) {
                             log.error("[Kafka] Échec de publication de {} pour la réclamation {} (eventId={}) : {}",
@@ -50,6 +54,15 @@ public class EvenementReclamationPublisher {
         } catch (RuntimeException e) {
             log.error("[Kafka] Événement {} non publié pour la réclamation {} : {}",
                     evenement.type().getCode(), evenement.claimId(), e.getMessage());
+        }
+    }
+
+    /** V8.1 : même JSON qu'avant (le consommateur V7 ne voit aucune différence). */
+    private String enJson(EvenementReclamation evenement) {
+        try {
+            return objectMapper.writeValueAsString(evenement);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Sérialisation impossible de l'événement " + evenement.eventId(), e);
         }
     }
 }

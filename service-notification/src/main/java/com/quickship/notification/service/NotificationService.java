@@ -6,6 +6,7 @@ import com.quickship.notification.dto.NotificationResponse;
 import com.quickship.notification.entity.Notification;
 import com.quickship.notification.entity.StatutEnvoi;
 import com.quickship.notification.exception.ResourceNotFoundException;
+import com.quickship.notification.inbox.Inbox;
 import com.quickship.notification.messaging.RedacteurMessages.Contenu;
 import com.quickship.notification.repository.NotificationRepository;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Enregistre les notifications, envoie les emails et permet de consulter l'historique.
@@ -29,6 +31,7 @@ public class NotificationService {
     private final NotificationRepository notificationRepository;
     private final CustomerClient customerClient;
     private final EmailService emailService;
+    private final Inbox inbox;   // V8.1
 
     /**
      * Crée la notification d'un événement puis envoie l'email.
@@ -46,7 +49,11 @@ public class NotificationService {
      * aucun appel à service-clients. Si l'e-mail est absent (compte refusé avant l'enrichissement),
      * on tente de le retrouver ; sinon la notification est abandonnée (il n'y a personne à prévenir).
      */
-    public void enregistrerSaga(String typeEvenement, Long customerId, String reference, String email, Contenu contenu) {
+    public void enregistrerSaga(UUID eventId, String typeEvenement, Long customerId, String reference, String email, Contenu contenu) {
+        // V8.1 : garde d'inbox : un événement rejoué n'envoie jamais un 2e e-mail
+        if (!inbox.premiereFois(eventId)) {
+            return;
+        }
         String nom = null;
         if (email == null) {
             try {
