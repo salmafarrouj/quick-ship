@@ -1,5 +1,8 @@
 package com.quickship.notification.messaging;
 
+import com.quickship.contratevent.colis.ColisAnnuleEvent;
+import com.quickship.contratevent.colis.ColisConfirmeEvent;
+import com.quickship.contratevent.commun.ColisPayload;
 import org.springframework.stereotype.Component;
 
 /**
@@ -45,7 +48,29 @@ public class RedacteurMessages {
         };
     }
 
+    /** V8 : colis confirmé (la saga a réussi) : remplace l'ancien e-mail « colis enregistré ». */
+    public Contenu pour(ColisConfirmeEvent e) {
+        ColisPayload c = e.colis();
+        return new Contenu(
+                "Quick-Ship – Colis " + c.numeroSuivi() + " confirmé",
+                "Bonjour,\n\nVotre colis " + c.numeroSuivi() + " destiné à " + c.destinataireNom()
+                        + " est confirmé sur la tournée " + c.villeDepart() + " → " + c.villeArrivee()
+                        + " du " + c.dateDepart() + ".\n"
+                        + "Montant du transport : " + c.montantTransport() + " MAD." + SIGNATURE);
+    }
+
+    /** V8 : colis annulé (refus du compte, de la tournée, ou annulation par le client). */
+    public Contenu pour(ColisAnnuleEvent e) {
+        ColisPayload c = e.colis();
+        return new Contenu(
+                "Quick-Ship – Colis " + c.numeroSuivi() + " annulé",
+                "Bonjour,\n\nVotre demande d'envoi du colis " + c.numeroSuivi() + " destiné à "
+                        + c.destinataireNom() + " a été annulée.\n"
+                        + "Motif : " + e.motif() + "." + SIGNATURE);
+    }
+
     public Contenu pour(EvenementReclamation e) {
+
         String ref = "n° " + e.claimId() + " (colis " + e.shipmentId() + ")";
         return switch (e.type()) {
             case "OUVERTE" -> new Contenu(

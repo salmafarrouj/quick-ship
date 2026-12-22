@@ -16,7 +16,7 @@ public class KafkaConfig {
 
     /**
      * Si le traitement d'un message échoue (ex : service-clients injoignable) :
-     * 3 essais au total (1 + 2 nouveaux essais, espacés de 2 s), puis le message est journalisé
+     * 3 essais au total (1 + 2 nouveaux essais, espacés d'1 s, politique V8), puis le message est journalisé
      * et ignoré pour ne pas bloquer la partition. Il reste lisible dans le topic (rétention 7 jours).
      * Spring Boot branche automatiquement ce bean sur tous les @KafkaListener.
      */
@@ -25,6 +25,6 @@ public class KafkaConfig {
         return new DefaultErrorHandler(
                 (message, erreur) -> log.error("[Kafka] Message abandonné après 3 essais : topic={} partition={} offset={} cause={}",
                         message.topic(), message.partition(), message.offset(), erreur.getMessage()),
-                new FixedBackOff(2000L, 2L));
+                new FixedBackOff(1000L, 2L));
     }
 }

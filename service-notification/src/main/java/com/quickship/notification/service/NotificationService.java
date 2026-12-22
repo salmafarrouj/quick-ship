@@ -32,19 +32,44 @@ public class NotificationService {
 
     /**
      * Crée la notification d'un événement puis envoie l'email.
-     * - Si service-clients ne répond pas : l'exception remonte, RabbitMQ réessaie (3 fois), puis DLQ.
+     * - Si service-clients ne répond pas : l'exception remonte, Kafka réessaie (3 fois), puis log ERROR.
      * - Si l'email échoue : la notification est gardée avec le statut ECHEC (pas de nouvel essai,
      *   pour ne pas créer de doublon).
      */
     public Notification enregistrer(String typeEvenement, Long customerId, String reference, Contenu contenu) {
         CustomerDto client = customerClient.findById(customerId);
+        return creerEtEnvoyer(typeEvenement, customerId, reference, client.nom(), client.email(), contenu);
+    }
 
+    /**
+     * V8 : notification de la saga. L'e-mail arrive dans l'événement (payload enrichi par service-clients) :
+     * aucun appel à service-clients. Si l'e-mail est absent (compte refusé avant l'enrichissement),
+     * on tente de le retrouver ; sinon la notification est abandonnée (il n'y a personne à prévenir).
+     */
+    public void enregistrerSaga(String typeEvenement, Long customerId, String reference, String email, Contenu contenu) {
+        String nom = null;
+        if (email == null) {
+            try {
+                CustomerDto client = customerClient.findById(customerId);
+                nom = client.nom();
+                email = client.email();
+            } catch (RuntimeException e) {
+                log.info("[Saga] Pas d'e-mail pour le client {} ({}) : notification {} non envoyée",
+                        customerId, e.getMessage(), typeEvenement);
+                return;
+            }
+        }
+        creerEtEnvoyer(typeEvenement, customerId, reference, nom, email, contenu);
+    }
+
+    private Notification creerEtEnvoyer(String typeEvenement, Long customerId, String reference,
+                                        String nom, String email, Contenu contenu) {
         Notification notification = Notification.builder()
                 .typeEvenement(typeEvenement)
                 .reference(reference)
                 .customerId(customerId)
-                .destinataireNom(client.nom())
-                .destinataireEmail(client.email())
+                .destinataireNom(nom)
+                .destinataireEmail(email)
                 .sujet(contenu.sujet())
                 .message(contenu.corps())
                 .statutEnvoi(StatutEnvoi.NON_ENVOYEE)
@@ -65,7 +90,7 @@ public class NotificationService {
         }
 
         log.info("Notification {} ({}) pour {} : {}",
-                enregistree.getId(), enregistree.getStatutEnvoi(), client.email(), contenu.sujet());
+                enregistree.getId(), enregistree.getStatutEnvoi(), email, contenu.sujet());
         return enregistree;
     }
 
