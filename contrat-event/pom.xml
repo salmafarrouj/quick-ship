@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- Parent Spring Boot : uniquement pour la version de Java et des plugins (le module n'utilise pas Spring) -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.6</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.quickship</groupId>
+    <artifactId>contrat-event</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <packaging>jar</packaging>
+    <name>contrat-event</name>
+    <description>Quick-Ship V8 - contrat des événements de la saga (Java pur : aucun Spring, aucune entité JPA)</description>
+
+    <properties>
+        <java.version>17</java.version>
+    </properties>
+
+    <!-- Aucune dépendance : les records n'utilisent que le JDK (UUID, BigDecimal) -->
+    <!-- Aucun spring-boot-maven-plugin : c'est une bibliothèque, pas une application -->
+</project>

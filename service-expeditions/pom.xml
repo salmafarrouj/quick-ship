@@ -24,6 +24,13 @@
     </properties>
 
     <dependencies>
+        <!-- V8 : contrat des evenements de la saga (module partage) -->
+        <dependency>
+            <groupId>com.quickship</groupId>
+            <artifactId>contrat-event</artifactId>
+            <version>0.0.1-SNAPSHOT</version>
+        </dependency>
+
         <!-- API REST -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

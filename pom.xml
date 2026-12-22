@@ -14,6 +14,7 @@
     <description>Quick-Ship - plateforme de logistique de colis en microservices (PFM J2EE Avancée, EMSI)</description>
 
     <modules>
+        <module>contrat-event</module>
         <!-- Infrastructure -->
         <module>eureka-server</module>
         <module>config-server</module>
