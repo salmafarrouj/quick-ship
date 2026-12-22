@@ -1,9 +1,9 @@
 package com.quickship.expeditions.service;
 
-import com.quickship.expeditions.client.CustomerClient;
-import com.quickship.expeditions.client.MontantDto;
-import com.quickship.expeditions.client.RouteClient;
-import com.quickship.expeditions.client.RouteDto;
+import com.quickship.contratevent.colis.ColisAnnuleEvent;
+import com.quickship.contratevent.colis.ColisCreeEvent;
+import com.quickship.contratevent.commun.EnveloppeEvenement;
+import com.quickship.contratevent.commun.TopicsSaga;
 import com.quickship.expeditions.dto.ShipmentRequest;
 import com.quickship.expeditions.dto.ShipmentResponse;
 import com.quickship.expeditions.entity.Shipment;
@@ -11,8 +11,8 @@ import com.quickship.expeditions.entity.StatutColis;
 import com.quickship.expeditions.entity.TrackingEntry;
 import com.quickship.expeditions.exception.BusinessException;
 import com.quickship.expeditions.exception.ResourceNotFoundException;
-import com.quickship.expeditions.messaging.EvenementColis;
-import com.quickship.expeditions.messaging.TypeEvenementColis;
+import com.quickship.expeditions.messaging.ColisPayloads;
+import com.quickship.expeditions.messaging.MessageSaga;
 import com.quickship.expeditions.repository.ShipmentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,7 +22,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.text.Normalizer;
 import java.time.LocalDateTime;
 import java.time.Year;
 import java.util.List;
@@ -39,10 +38,8 @@ import java.util.UUID;
 public class ShipmentService {
 
     private final ShipmentRepository shipmentRepository;
-    private final CustomerClient customerClient;
-    private final RouteClient routeClient;
     private final TarifCalculator tarifCalculator;
-    private final ApplicationEventPublisher evenements;   // V5
+    private final ApplicationEventPublisher evenements;
 
     /** Liste les colis, avec filtres optionnels par expéditeur et par statut. */
     @Transactional(readOnly = true)
@@ -77,7 +74,7 @@ public class ShipmentService {
     /**
      * V6 : la demande a-t-elle déjà été traitée avec cette clé d'idempotence ?
      * - vide : clé jamais vue, il faut créer le colis ;
-     * - présent : on renvoie le colis déjà créé (aucun nouvel appel, aucune nouvelle réservation) ;
+     * - présent : on renvoie le colis déjà créé (aucun nouvel événement) ;
      * - 409 : la clé a déjà servi pour une demande différente.
      */
     @Transactional(readOnly = true)
@@ -94,73 +91,87 @@ public class ShipmentService {
     }
 
     /**
-     * Accepte un nouveau colis :
-     * 1. la tournée existe (service-reseau)
-     * 2. l'adresse du destinataire est dans la ville d'arrivée de la tournée
-     * 3. le montant du transport est calculé par le serveur
-     * 4. le compte expéditeur est ACTIF et son crédit couvre le montant (service-clients)
-     * 5. une place est réservée sur la tournée (service-reseau)
-     * 6. le colis est enregistré EN_ATTENTE avec un premier jalon (et sa clé d'idempotence)
-     *    (si l'enregistrement échoue, la place réservée est libérée : compensation)
-     * 7. V5 : l'événement colis.cree est publié dans RabbitMQ après le commit
+     * V8 : point d'entrée de la saga chorégraphiée. AUCUN appel à un autre service :
+     * 1. le montant du transport est calculé ici (service-expeditions possède la tarification) ;
+     * 2. le colis est enregistré EN_ATTENTE_CLIENT, avec sa clé d'idempotence ;
+     * 3. l'événement colis.cree est publié après le commit (correlationId = clé d'idempotence).
+     * La suite se fait par événements : service-clients valide le compte, service-reseau réserve la place.
+     * Le contrôleur répond 202 Accepted : la demande est acceptée, le résultat viendra plus tard.
      */
     public ShipmentResponse create(ShipmentRequest request, String cleIdempotence) {
-        // 1. La tournée existe (404 transmis par l'ErrorDecoder sinon)
-        RouteDto route = routeClient.findById(request.routeId());
-
-        // 2. La destination correspond à la ville d'arrivée
-        verifierDestination(request.adresseDestinataire(), route);
-
-        // 3. Montant calculé par le serveur
         BigDecimal montant = tarifCalculator.calculer(request.poids());
 
-        // 4. Compte ACTIF et crédit suffisant (404 ou 409 transmis sinon)
-        customerClient.verifierCredit(request.customerId(), new MontantDto(montant));
+        // correlationId du processus : la clé d'idempotence (générée si le client n'en envoie pas)
+        String cle = (cleIdempotence != null) ? cleIdempotence : UUID.randomUUID().toString();
 
-        // 5. Réservation d'une place, en dernier : c'est la seule étape qui modifie un autre service
-        routeClient.reserverPlace(route.id());
-
-        // 6. Enregistrement local, avec compensation en cas d'échec
         try {
             Shipment shipment = Shipment.builder()
                     .customerId(request.customerId())
                     .destinataireNom(request.destinataireNom().trim())
                     .adresseDestinataire(request.adresseDestinataire().trim())
                     .poids(request.poids())
-                    .routeId(route.id())
+                    .routeId(request.routeId())
                     .montantTransport(montant)
                     .numeroSuivi(genererNumeroSuivi())
-                    .statut(StatutColis.EN_ATTENTE)
-                    .cleIdempotence(cleIdempotence)                    // V6 (null si pas de clé)
+                    .statut(StatutColis.EN_ATTENTE_CLIENT)
+                    .cleIdempotence(cle)
                     .build();
 
             shipment.ajouterJalon(TrackingEntry.builder()
                     .date(LocalDateTime.now())
-                    .localisation("Dépôt de " + route.villeDepart())
-                    .commentaire("Colis enregistré sur la tournée « " + route.nom() + " » du "
-                            + route.dateDepart() + " — montant du transport : " + montant)
+                    .localisation("Quick-Ship")
+                    .commentaire("Demande reçue (montant du transport : " + montant
+                            + ") : vérification du compte expéditeur en cours")
                     .build());
 
             Shipment enregistre = shipmentRepository.saveAndFlush(shipment);
 
-            // 7. V5 : annonce de la création (envoyée à RabbitMQ seulement après le commit)
-            evenements.publishEvent(EvenementColis.de(enregistre, TypeEvenementColis.CREE,
-                    "Tournée " + route.villeDepart() + " → " + route.villeArrivee() + " du " + route.dateDepart()));
+            ColisCreeEvent evenement = ColisCreeEvent.racine(cle, ColisPayloads.depuis(enregistre));
+            evenements.publishEvent(new MessageSaga(TopicsSaga.COLIS_CREE,
+                    String.valueOf(enregistre.getId()), evenement));
 
+            log.info("[Saga] Colis {} enregistré EN_ATTENTE_CLIENT (correlationId={}, eventId={})",
+                    enregistre.getNumeroSuivi(), cle, evenement.eventId());
             return ShipmentResponse.fromEntity(enregistre);
 
-        } catch (RuntimeException erreur) {
-            log.error("Échec de l'enregistrement du colis : libération de la place sur la tournée {}",
-                    route.id(), erreur);
-            libererPlaceSansEchec(route.id());
-
+        } catch (DataIntegrityViolationException erreur) {
             // V6 : deux requêtes simultanées avec la même clé : la contrainte unique a bloqué la seconde
-            if (cleIdempotence != null && erreur instanceof DataIntegrityViolationException) {
+            if (cleIdempotence != null) {
                 throw new BusinessException("Une création avec la clé d'idempotence " + cleIdempotence
                         + " est déjà en cours ou terminée : renvoyez la requête pour obtenir le colis");
             }
             throw erreur;
         }
+    }
+
+    /**
+     * V8 : annulation demandée par le client, tant que le colis n'est pas parti.
+     * Publie colis.annule : si une place était réservée, service-reseau la libère (compensation).
+     */
+    public ShipmentResponse annuler(Long id, String motif) {
+        Shipment colis = getShipmentOrThrow(id);
+        int lignes = shipmentRepository.transition(id, StatutColis.ANNULE,
+                List.of(StatutColis.EN_ATTENTE_CLIENT, StatutColis.EN_ATTENTE_PLACE, StatutColis.CONFIRME));
+        if (lignes == 0) {
+            throw new BusinessException("Le colis " + colis.getNumeroSuivi() + " ne peut plus être annulé (statut "
+                    + colis.getStatut() + ")");
+        }
+
+        Shipment annule = getShipmentOrThrow(id);
+        annule.ajouterJalon(TrackingEntry.builder()
+                .date(LocalDateTime.now())
+                .localisation("Quick-Ship")
+                .commentaire("Colis annulé à la demande du client : " + motif.trim())
+                .build());
+        Shipment enregistre = shipmentRepository.saveAndFlush(annule);
+
+        ColisAnnuleEvent evenement = new ColisAnnuleEvent(EnveloppeEvenement.occurrence(), EnveloppeEvenement.VERSION,
+                EnveloppeEvenement.maintenant(), enregistre.getCleIdempotence(), null,
+                ColisPayloads.depuis(enregistre), motif.trim());
+        evenements.publishEvent(new MessageSaga(TopicsSaga.COLIS_ANNULE, String.valueOf(id), evenement));
+
+        log.info("[Saga] Colis {} annulé par le client : colis.annule publié", enregistre.getNumeroSuivi());
+        return ShipmentResponse.fromEntity(enregistre);
     }
 
     // ------------------------------------------------------------------ utilitaires
@@ -174,22 +185,6 @@ public class ShipmentService {
                 && existant.getAdresseDestinataire().equalsIgnoreCase(request.adresseDestinataire().trim());
     }
 
-    /** L'adresse du destinataire doit mentionner la ville d'arrivée (sans tenir compte des accents). */
-    private void verifierDestination(String adresse, RouteDto route) {
-        if (!normaliser(adresse).contains(normaliser(route.villeArrivee()))) {
-            throw new BusinessException("L'adresse du destinataire doit se trouver à "
-                    + route.villeArrivee() + ", ville d'arrivée de la tournée " + route.id());
-        }
-    }
-
-    /** Minuscules, sans accents : "Fès" et "fes" deviennent identiques. */
-    private static String normaliser(String texte) {
-        return Normalizer.normalize(texte, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "")
-                .toLowerCase()
-                .trim();
-    }
-
     /** Numéro de suivi unique, ex : QS-2026-3F9A1C7B */
     private String genererNumeroSuivi() {
         String numero;
@@ -198,15 +193,6 @@ public class ShipmentService {
                     + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         } while (shipmentRepository.existsByNumeroSuivi(numero));
         return numero;
-    }
-
-    /** Compensation : libère la place, sans masquer l'erreur d'origine si la libération échoue aussi. */
-    private void libererPlaceSansEchec(Long routeId) {
-        try {
-            routeClient.libererPlace(routeId);
-        } catch (RuntimeException e) {
-            log.error("Compensation impossible : la place de la tournée {} reste réservée", routeId, e);
-        }
     }
 
     private Shipment getShipmentOrThrow(Long id) {

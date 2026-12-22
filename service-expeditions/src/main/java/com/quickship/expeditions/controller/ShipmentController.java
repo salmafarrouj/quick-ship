@@ -1,5 +1,6 @@
 package com.quickship.expeditions.controller;
 
+import com.quickship.expeditions.dto.MotifRequest;
 import com.quickship.expeditions.dto.ShipmentRequest;
 import com.quickship.expeditions.dto.ShipmentResponse;
 import com.quickship.expeditions.entity.StatutColis;
@@ -29,19 +30,19 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class ShipmentController {
 
-    /** V6 : en-tête envoyé par le client pour rendre la création idempotente. */
+    /** V6 : en-tête envoyé par le client pour rendre la création idempotente (V8 : c'est aussi le correlationId). */
     public static final String EN_TETE_IDEMPOTENCE = "Idempotency-Key";
 
     private final ShipmentService shipmentService;
 
-    /** GET /api/shipments (options : ?customerId=1&statut=EN_ATTENTE) */
+    /** GET /api/shipments (options : ?customerId=1&statut=CONFIRME) */
     @GetMapping
     public List<ShipmentResponse> findAll(@RequestParam(required = false) Long customerId,
                                           @RequestParam(required = false) StatutColis statut) {
         return shipmentService.findAll(customerId, statut);
     }
 
-    /** GET /api/shipments/{id} */
+    /** GET /api/shipments/{id} : c'est ici que le client suit l'avancement de la saga */
     @GetMapping("/{id}")
     public ShipmentResponse findById(@PathVariable Long id) {
         return shipmentService.findById(id);
@@ -55,7 +56,7 @@ public class ShipmentController {
 
     /**
      * POST /api/shipments
-     * - 201 Created : nouveau colis
+     * - V8 : 202 Accepted + Location : demande enregistrée EN_ATTENTE_CLIENT, la saga continue par Kafka
      * - 200 OK + Idempotent-Replay: true : même clé déjà traitée, colis existant renvoyé
      * - 409 : même clé utilisée pour une autre demande
      */
@@ -66,7 +67,7 @@ public class ShipmentController {
 
         String cle = (cleIdempotence == null || cleIdempotence.isBlank()) ? null : cleIdempotence.trim();
 
-        // V6 : requête déjà traitée ? On renvoie le même colis, sans rien recréer.
+        // V6 : requête déjà traitée ? On renvoie le même colis, sans rien recréer ni republier.
         if (cle != null) {
             Optional<ShipmentResponse> dejaCree = shipmentService.findByCleIdempotence(cle, request);
             if (dejaCree.isPresent()) {
@@ -83,6 +84,12 @@ public class ShipmentController {
                 .buildAndExpand(created.id())
                 .toUri();
 
-        return ResponseEntity.created(location).body(created);
+        return ResponseEntity.accepted().location(location).body(created);
+    }
+
+    /** V8 : POST /api/shipments/{id}/annulation : annule le colis (compensation : la place est libérée) */
+    @PostMapping("/{id}/annulation")
+    public ShipmentResponse annuler(@PathVariable Long id, @Valid @RequestBody MotifRequest request) {
+        return shipmentService.annuler(id, request.motif());
     }
 }
