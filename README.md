@@ -18,8 +18,11 @@ Quick-Ship gère le réseau de transport (dépôts, tournées), les comptes clie
 - [x] **V5** – Messagerie asynchrone (**RabbitMQ**) et service de notification par **email**
 - [x] **V6** – Résilience (**Resilience4j** : Circuit Breaker, Retry, Timeout, fallbacks) et **idempotence** des créations
 - [x] **V7** – Migration de la messagerie **RabbitMQ → Apache Kafka** (mode KRaft), contrats d'événement versionnés, emails de test avec **Mailpit**
+- [x] **V8.0** – **Saga chorégraphiée** de création d'un colis : 7 topics, module partagé `contrat-event`, POST en **202**, transitions conditionnelles, réservation unique, **compensation**
+- [x] **V8.1** – **Transactional Outbox** (aucun événement perdu si Kafka est arrêté) et **Inbox** (aucun doublon traité)
+- [x] **V8.2** – **CQRS** : vue de lecture `colis_vue` maintenue par une projection Kafka, lecture sans Feign, reconstruction par relecture des topics
 
-Chaque version validée est marquée par un **tag Git** (`v1` à `v7`).
+Chaque version validée est marquée par un **tag Git** (`v1` à `v7`, puis `v8.0`, `v8.1`, `v8.2`).
 
 ---
 
@@ -443,9 +446,69 @@ Chaque événement (`EvenementColis`, `EvenementReclamation`) contient `eventId`
 
 ### Limites connues
 
-- **Publication après le commit, sans Transactional Outbox** : si Kafka est indisponible à cet instant, le colis est enregistré mais l'événement est **perdu**. Le pattern Outbox (V8) corrigerait cette limite.
-- **At least once** : si le service plante entre l'envoi de l'email et la validation de l'offset, le message est relu et l'email peut partir **deux fois**. L'`eventId` permettrait de détecter ces doublons.
+- **Publication après le commit, sans Transactional Outbox** : si Kafka est indisponible à cet instant, le colis est enregistré mais l'événement est **perdu**. → **Corrigé en V8.1** (Outbox).
+- **At least once** : si le service plante entre l'envoi de l'email et la validation de l'offset, le message est relu et l'email peut partir **deux fois**. → **Corrigé en V8.1** pour les e-mails de la saga (Inbox sur l'`eventId`).
 - **Un seul broker** : pas de haute disponibilité. En production : au moins 3 nœuds, `replication-factor=3`, `min.insync.replicas=2`.
+
+---
+
+## V8.0 – Saga chorégraphiée de création d'un colis
+
+Avant la V8, `POST /api/shipments` appelait **en synchrone** service-reseau puis service-clients (Feign). Depuis la V8.0, la création est une **saga chorégraphiée** : aucun chef d'orchestre, chaque service réagit à un **fait** publié dans Kafka et publie le sien.
+
+```mermaid
+flowchart LR
+    EXP1[service-expeditions<br/>POST → 202<br/>EN_ATTENTE_CLIENT] -- colis.cree --> CLI[service-clients<br/>compte ACTIF ?<br/>crédit suffisant ?]
+    CLI -- colis.client.valide --> RES[service-reseau<br/>tournée, date, ville,<br/>place libre ?]
+    CLI -- colis.client.refuse --> EXP2[service-expeditions]
+    RES -- colis.place.reservee --> EXP2
+    RES -- colis.place.refusee --> EXP2
+    EXP2 -- "colis.confirme<br/>(CONFIRME)" --> NOT[service-notification<br/>e-mail]
+    EXP2 -- "colis.annule<br/>(ANNULE)" --> NOT
+    EXP2 -- colis.annule --> RES2[service-reseau<br/>compensation :<br/>place libérée]
+```
+
+| Transposition du TP | TP e-commerce | Quick-Ship |
+|---|---|---|
+| Agrégat | commande | **colis** (service-expeditions) |
+| Validation client | clients-service | **service-clients** : compte ACTIF + crédit disponible ≥ montant |
+| Réservation | catalogue-service (stock) | **service-reseau** : une **place** sur la tournée (+ tournée existante, pas partie, adresse dans la ville d'arrivée) |
+| Statuts | EN_ATTENTE_CLIENT → EN_ATTENTE_STOCK → CONFIRMEE / ANNULEE | **EN_ATTENTE_CLIENT → EN_ATTENTE_PLACE → CONFIRME / ANNULE** (puis EN_TRANSIT → LIVRE / RETOUR / PERDU) |
+| Compensation | stock recrédité | **place libérée** |
+
+- **Module partagé `contrat-event`** (Java pur, construit en premier) : l'enveloppe imposée (`eventId`, `eventVersion`, `occurredAt`, `correlationId`, `causationId`), le payload `ColisPayload` enrichi au fil du flux **par copie immuable** (e-mail et nom du client, puis tournée) et les 7 événements, rangés par service producteur.
+- **`correlationId` = clé d'idempotence** (`Idempotency-Key`, générée si absente) ; **`causationId`** = `eventId` du message déclencheur (null pour `colis.cree`).
+- **POST → `202 Accepted` + `Location`** : la demande est acceptée, le résultat se lit avec `GET /api/shipments/{id}`. Annulation par le client : `POST /api/shipments/{id}/annulation`.
+- **Transitions conditionnelles** : `UPDATE ... SET statut = ? WHERE id = ? AND statut IN (...)` ; 0 ligne = message rejoué ou en retard, ignoré.
+- **Réservation en une transaction** (place décomptée + ligne `reservations` avec contrainte **UNIQUE** sur `shipment_id`) : un rejeu ne réserve jamais deux places.
+- **Compensation idempotente** : sur `colis.annule`, `RESERVEE → LIBEREE` par UPDATE conditionnel, puis la place est rendue une seule fois.
+- **Politique d'échec** des consommateurs : 3 tentatives espacées d'1 s, puis log ERROR.
+- Clé Kafka = **id du colis** sur les 7 topics (3 partitions chacun). Chaque service a son groupe : `service-clients-saga`, `service-reseau-saga`, `service-expeditions-saga`, `notification-service-group`.
+
+```powershell
+foreach($t in "colis.cree","colis.client.valide","colis.client.refuse","colis.place.reservee","colis.place.refusee","colis.confirme","colis.annule"){ docker exec quickship-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic $t --partitions 3 --replication-factor 1 }
+```
+
+---
+
+## V8.1 – Transactional Outbox et Inbox
+
+- **Outbox** (service-expeditions, service-clients, service-reseau) : table `outbox_event` (`event_id` unique, `cle_partition`, `topic`, `payload` CLOB, `statut` 0/1, `cree_le`, `envoye_le`). L'événement est **sérialisé une fois** et écrit **dans la même transaction** que l'effet métier. Juste après le commit il est envoyé ; à l'accusé de Kafka la ligne passe à 1 dans une transaction séparée.
+- **Relais planifié** (toutes les 5 s) : renvoie les lignes restées à 0 depuis plus de 10 s. Kafka arrêté pendant une création → le colis attend, puis la saga reprend seule au retour de Kafka (**test T-reprise**).
+- Producteurs : `StringSerializer` (le JSON est déjà prêt), `acks=1`, `enable.idempotence` retiré : la fiabilité vient de l'outbox + inbox.
+- **Inbox** (les 4 consommateurs) : table `processed_event` (`event_id` PK, `traite_le`). La garde est la **première instruction** de chaque traitement, **dans la même transaction** que l'effet ; un doublon est ignoré en silence (**test T-inbox** : pas de 2e validation, de 2e réservation ni de 2e e-mail).
+- Bases **H2 sur fichier** pour service-clients et service-notification (`data/`, ignoré par Git) : l'inbox survit au redémarrage.
+
+---
+
+## V8.2 – CQRS : vue de lecture et projection
+
+- **`colis_vue`** (service-expeditions) : le modèle de **lecture** d'un colis, avec tout ce qu'affiche l'écran (nom et e-mail du client, tournée, statut, motif). Elle **naît dans la transaction du POST**, puis seule la **projection** la modifie.
+- **Projection** `ProjectionColis`, groupe propre **`service-expeditions-projection`** : elle consomme les 5 faits `colis.client.valide`, `colis.client.refuse`, `colis.place.reservee`, `colis.place.refusee`, `colis.annule` (et les faits V7 de départ / livraison / retour / perte). Le **statut cible vient du topic**.
+- **Garde d'ordre** : chaque statut a un rang (EN_ATTENTE_CLIENT 0 → … → LIVRE 5) ; un fait de rang inférieur ou égal est ignoré, la vue **ne recule jamais**.
+- **Contrat enrichi** : `ColisPayload.nomClient` (ajouté par service-clients) → la vue n'a besoin d'aucun appel.
+- `GET /api/shipments/{id}/details`, `/suivi/{numero}/details` et `/vue?customerId=` lisent la vue : **plus de Feign ni de Resilience4j** sur ce chemin, la lecture marche avec service-clients et service-reseau arrêtés.
+- **Reconstruction** : `POST /api/shipments/vue/reconstruction` remet les vues à zéro et replace la projection au début des topics (`seekToBeginning`) ; la vue est rebâtie à l'identique.
 
 ---
 
@@ -457,7 +520,7 @@ Prérequis : **JDK 17+** et **Docker Desktop**.
 git clone https://github.com/salmafarrouj/quick-ship.git
 cd quick-ship
 docker compose up -d          # démarre Kafka (KRaft), Kafka UI et Mailpit
-# Première fois : créer les 2 topics Kafka (voir la section V7)
+# Première fois : créer les 2 topics V7 et les 7 topics V8 (voir les sections V7 et V8.0)
 .\mvnw clean compile
 ```
 
@@ -475,9 +538,9 @@ Vérifier sur **http://localhost:8761** que les **6 services** sont **UP**, puis
 | Service | URL | JDBC URL |
 |---|---|---|
 | reseau | http://localhost:8081/h2-console | `jdbc:h2:mem:reseau-db` |
-| clients | http://localhost:8082/h2-console | `jdbc:h2:mem:clients-db` |
+| clients | http://localhost:8082/h2-console | `jdbc:h2:file:./data/clients-db` (V8.1) |
 | expeditions | http://localhost:8083/h2-console | `jdbc:h2:mem:expeditions-db` |
-| notification | http://localhost:8084/h2-console | `jdbc:h2:mem:notifications-db` |
+| notification | http://localhost:8084/h2-console | `jdbc:h2:file:./data/notifications-db` (V8.1) |
 
 Utilisateur `sa`, mot de passe vide.
 
@@ -496,7 +559,10 @@ Utilisateur `sa`, mot de passe vide.
 | `.\tests\v6-etape1.ps1` | Non-régression avec Resilience4j, erreurs métier ignorées par les circuits | 8 OK |
 | `.\tests\v6-etape2.ps1` | Démo interactive du Circuit Breaker (CLOSED, OPEN, HALF_OPEN, CLOSED) | 6 OK |
 | `.\tests\v6-etape3.ps1` | Idempotence de la création de colis | 8 OK |
-| `.\tests\v7-kafka.ps1` | Kafka de bout en bout : topics, 7 événements consommés, 7 emails dans Mailpit, ordre par partition, contrat versionné, lag = 0 | 21 OK |
+| `.\tests\v7-kafka.ps1` | Kafka de bout en bout : topics, 7 événements consommés, 7 emails dans Mailpit, ordre par partition, contrat versionné, lag = 0 (**tag v7 uniquement**) | 22 OK |
+| `.\tests\v8-saga.ps1` | Saga : 202, CONFIRME, client refusé, place refusée, tournée pleine, rejeu, compensation, enveloppe, e-mails | 30 OK |
+| `.\tests\v81-outbox.ps1` | Outbox et inbox : doublons ignorés (T-inbox), Kafka arrêté pendant une création (T-reprise) | 14 OK |
+| `.\tests\v82-cqrs.ps1` | CQRS : vue née dans le POST, projection, contrat enrichi, garde d'ordre, reconstruction, lecture autonome | 17 OK |
 
 ---
 
@@ -507,6 +573,7 @@ quick-ship/
 ├── pom.xml                      # POM parent (multi-modules)
 ├── docker-compose.yml           # Kafka (KRaft) + Kafka UI + Mailpit
 ├── config-repo/                 # Configuration centralisée
+├── contrat-event/               # V8 : contrat des événements de la saga (Java pur, partagé)
 ├── eureka-server/
 ├── config-server/
 ├── gateway-service/
