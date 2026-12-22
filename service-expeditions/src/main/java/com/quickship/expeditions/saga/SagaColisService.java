@@ -12,6 +12,7 @@ import com.quickship.contratevent.reseau.ColisPlaceReserveeEvent;
 import com.quickship.expeditions.entity.Shipment;
 import com.quickship.expeditions.entity.StatutColis;
 import com.quickship.expeditions.entity.TrackingEntry;
+import com.quickship.expeditions.inbox.Inbox;
 import com.quickship.expeditions.messaging.MessageSaga;
 import com.quickship.expeditions.repository.ShipmentRepository;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,7 @@ import java.util.Optional;
 /**
  * V8 : réactions de service-expeditions aux faits publiés par les autres services.
  * Chaque transition est un UPDATE conditionnel : 0 ligne modifiée = message rejoué ou en retard, ignoré.
+ * V8.1 : chaque traitement commence par la garde d'inbox (même transaction que l'effet).
  */
 @Slf4j
 @Service
@@ -40,9 +42,13 @@ public class SagaColisService {
 
     private final ShipmentRepository shipmentRepository;
     private final ApplicationEventPublisher evenements;
+    private final Inbox inbox;   // V8.1
 
     /** colis.client.valide : EN_ATTENTE_CLIENT → EN_ATTENTE_PLACE (rien à publier : reseau écoute le même fait). */
     public void surClientValide(ColisClientValideEvent e) {
+        if (!inbox.premiereFois(e.eventId())) {
+            return;
+        }
         Long id = e.colis().id();
         if (shipmentRepository.transition(id, StatutColis.EN_ATTENTE_PLACE, List.of(StatutColis.EN_ATTENTE_CLIENT)) == 0) {
             log.info("[Saga] colis.client.valide ignoré pour le colis {} (déjà traité ou plus EN_ATTENTE_CLIENT)", id);
@@ -54,11 +60,17 @@ public class SagaColisService {
 
     /** colis.client.refuse : → ANNULE, puis colis.annule. */
     public void surClientRefuse(ColisClientRefuseEvent e) {
+        if (!inbox.premiereFois(e.eventId())) {
+            return;
+        }
         annuler(e, e.colis(), e.motif());
     }
 
     /** colis.place.refusee : → ANNULE, puis colis.annule. */
     public void surPlaceRefusee(ColisPlaceRefuseeEvent e) {
+        if (!inbox.premiereFois(e.eventId())) {
+            return;
+        }
         annuler(e, e.colis(), e.motif());
     }
 
@@ -68,6 +80,9 @@ public class SagaColisService {
      * Si le colis est déjà ANNULE, la place réservée doit être rendue : on republie colis.annule (compensation).
      */
     public void surPlaceReservee(ColisPlaceReserveeEvent e) {
+        if (!inbox.premiereFois(e.eventId())) {
+            return;
+        }
         Long id = e.colis().id();
         if (shipmentRepository.transition(id, StatutColis.CONFIRME, EN_COURS) == 1) {
             ColisPayload colis = e.colis();

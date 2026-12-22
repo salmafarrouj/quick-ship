@@ -26,7 +26,7 @@ public class SagaNotificationListener {
     public void surColisConfirme(ColisConfirmeEvent e) {
         log.info("[Saga] Reçu {} colis={} eventId={} correlationId={}", TopicsSaga.COLIS_CONFIRME,
                 e.colis().numeroSuivi(), e.eventId(), e.correlationId());
-        notificationService.enregistrerSaga(TopicsSaga.COLIS_CONFIRME, e.colis().customerId(),
+        notificationService.enregistrerSaga(e.eventId(), TopicsSaga.COLIS_CONFIRME, e.colis().customerId(),
                 e.colis().numeroSuivi(), e.colis().emailClient(), redacteur.pour(e));
     }
 
@@ -35,7 +35,7 @@ public class SagaNotificationListener {
     public void surColisAnnule(ColisAnnuleEvent e) {
         log.info("[Saga] Reçu {} colis={} eventId={} motif={}", TopicsSaga.COLIS_ANNULE,
                 e.colis().numeroSuivi(), e.eventId(), e.motif());
-        notificationService.enregistrerSaga(TopicsSaga.COLIS_ANNULE, e.colis().customerId(),
+        notificationService.enregistrerSaga(e.eventId(), TopicsSaga.COLIS_ANNULE, e.colis().customerId(),
                 e.colis().numeroSuivi(), e.colis().emailClient(), redacteur.pour(e));
     }
 }
