@@ -57,7 +57,7 @@ public class ValidationClientService {
         }
 
         if (motif == null) {
-            ColisPayload enrichi = colis.avecEmailClient(trouve.get().getEmail());
+            ColisPayload enrichi = colis.avecClient(trouve.get().getEmail(), trouve.get().getNom());
             evenements.publishEvent(new MessageSaga(TopicsSaga.CLIENT_VALIDE, cle, ColisClientValideEvent.depuis(e, enrichi)));
             log.info("[Saga] Colis {} : compte {} validé → colis.client.valide", colis.id(), colis.customerId());
         } else {
